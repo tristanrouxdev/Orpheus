@@ -85,6 +85,8 @@ public:
     Track upsertTrack(const Track &t);  // identifié par ytId
     std::optional<Track> track(qint64 id) const;
     std::optional<Track> trackByYt(const QString &ytId) const;
+    std::optional<Track> trackByFilePath(const QString &filePath) const;
+    QList<Track> deviceLocalTracks() const;
     std::optional<Track> findLocalMatch(const QString &spotifyId, const QString &artist, const QString &title) const;
     void rememberMatch(const QString &artist, const QString &title, const QString &ytId);
     void setState(qint64 id, const QString &state, const QString &error = {});

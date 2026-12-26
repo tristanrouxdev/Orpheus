@@ -166,6 +166,12 @@ void Player::load(int index, bool resetRetry)
         loadFile(t.filePath, "local");
         return;
     }
+    if (t.isDeviceLocal()) {
+        m_engine->stop();
+        m_source.clear();
+        onPlaybackError(QStringLiteral("Fichier introuvable sur l'appareil"));
+        return;
+    }
     // Flux préparé pendant le morceau précédent (résultat de recherche) : départ immédiat.
     // Écouté pour de bon, il rejoint le cache en arrière-plan comme les autres.
     if (m_pre.trackId == t.id && m_pre.at.secsTo(QDateTime::currentDateTimeUtc()) < 2 * 3600) {

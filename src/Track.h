@@ -31,6 +31,8 @@ struct Track {
 
     // Fichier local réellement présent sur le disque ?
     bool isLocal() const { return state == QLatin1String("ready") && !filePath.isEmpty() && QFileInfo::exists(filePath); }
+    // Fichier audio appartenant à l'utilisateur (détecté dans Download / Music) : ne jamais déplacer ni supprimer.
+    bool isDeviceLocal() const { return ytId.startsWith(QLatin1String("local_")); }
     QString quality() const;
 };
 

@@ -10,6 +10,7 @@ MobileBottomSheet {
     property int totalCount: 0
 
     readonly property bool isCache: (playlistObj.kind || "") === "cache"
+    readonly property bool isLocal: (playlistObj.kind || "") === "local"
     readonly property bool canSync: (playlistObj.kind === "youtube" || playlistObj.kind === "spotify")
                                     && !(playlistObj.sourceRef || "").startsWith("pasted:")
 
@@ -109,11 +110,19 @@ MobileBottomSheet {
         onClicked: { backend.shufflePlaylist(root.playlistObj.id); root.close() }
     }
     OptionRow {
-        visible: (root.playlistObj.readyCount || 0) < (root.playlistObj.trackCount || 0)
+        visible: !root.isLocal && (root.playlistObj.readyCount || 0) < (root.playlistObj.trackCount || 0)
         iconName: "download-circle"
         label: "Tout télécharger en local"
         accentIcon: true
         onClicked: { backend.downloadPlaylist(root.playlistObj.id); root.close() }
+    }
+    OptionRow {
+        visible: root.isLocal
+        iconName: "sync"
+        label: backend.localScanning ? "Analyse en cours…" : "Actualiser les fichiers locaux"
+        accentIcon: true
+        enabled: !backend.localScanning
+        onClicked: { backend.scanLocalAudio(true); root.close() }
     }
     OptionRow {
         visible: root.canSync
@@ -122,7 +131,7 @@ MobileBottomSheet {
         onClicked: { backend.syncPlaylist(root.playlistObj.id); root.close() }
     }
     OptionRow {
-        visible: !root.isCache
+        visible: !root.isCache && !root.isLocal
         iconName: "disk"
         label: root.playlistObj.folder ? "Changer le dossier…" : "Choisir un dossier dans Music…"
         onClicked: {
@@ -134,13 +143,13 @@ MobileBottomSheet {
         }
     }
     OptionRow {
-        visible: !root.isCache && !!root.playlistObj.folder
+        visible: !root.isCache && !root.isLocal && !!root.playlistObj.folder
         iconName: "close"
         label: "Revenir au dossier par défaut"
         onClicked: { backend.setPlaylistFolder(root.playlistObj.id, ""); root.close() }
     }
     OptionRow {
-        visible: !root.isCache
+        visible: !root.isCache && !root.isLocal
         iconName: "edit"
         label: "Renommer"
         onClicked: {
@@ -163,7 +172,7 @@ MobileBottomSheet {
         onClicked: { backend.movePlaylist(root.playlistObj.id, root.playlistIndex + 1); root.close() }
     }
     OptionRow {
-        visible: !root.isCache
+        visible: !root.isCache && !root.isLocal
         iconName: "trash"
         label: "Supprimer la playlist"
         danger: true

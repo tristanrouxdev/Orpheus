@@ -41,7 +41,7 @@ void Downloader::resumePending()
 void Downloader::enqueue(qint64 trackId)
 {
     const auto t = m_db->track(trackId);
-    if (!t || t->isLocal() || m_active.contains(trackId) || m_queue.contains(trackId))
+    if (!t || t->isDeviceLocal() || t->isLocal() || m_active.contains(trackId) || m_queue.contains(trackId))
         return;
     m_db->setState(trackId, "queued");
     m_queue.append(trackId);
@@ -113,6 +113,11 @@ void Downloader::start(qint64 id, bool priority)
     const int attempt = m_attempts.take(id) + 1;
     const auto t = m_db->track(id);
     if (!t) {
+        pump();
+        return;
+    }
+    if (t->isDeviceLocal()) {
+        emit finished(id, t->isLocal(), t->isLocal() ? QString() : QStringLiteral("Fichier introuvable"));
         pump();
         return;
     }
@@ -236,7 +241,7 @@ QString Downloader::fileNameFor(const Track &t, const QString &ext, bool inLibra
 bool Downloader::placeFile(qint64 trackId)
 {
     const auto t = m_db->track(trackId);
-    if (!t || !t->isLocal())
+    if (!t || !t->isLocal() || t->isDeviceLocal())
         return true;
     const QString folder = m_db->folderForTrack(trackId);
     const bool inLibrary = folder.isEmpty();
@@ -311,6 +316,8 @@ void Downloader::placeNext()
 void Downloader::removeFile(qint64 trackId)
 {
     if (const auto t = m_db->track(trackId)) {
+        if (t->isDeviceLocal())
+            return;
         if (!t->filePath.isEmpty())
             QFile::remove(t->filePath);
         qInfo() << "retiré du cache :" << t->title;

@@ -15,6 +15,7 @@
 #include "GenreService.h"
 #include "Importer.h"
 #include "Jam.h"
+#include "LocalScanner.h"
 #include "Lyrics.h"
 #include "Matcher.h"
 #include "Spotify.h"
@@ -895,6 +896,134 @@ private slots:
         QVERIFY(fromRed.lightnessF() >= 0.17 && fromRed.lightnessF() <= 0.31);
 
         QCOMPARE(extractCoverAccentColorFromFile("/nonexistent/orpheus_cover.jpg", fallback), fallback);
+    }
+
+    void localScannerMetadataAndId()
+    {
+        const QString id1 = LocalScanner::trackIdForPath("/storage/emulated/0/Download/Spotube/test.m4a");
+        const QString id2 = LocalScanner::trackIdForPath("/storage/emulated/0/Download//Spotube/test.m4a");
+        QVERIFY(id1.startsWith(QLatin1String("local_")));
+        QVERIFY(!id1.contains(':'));
+        QCOMPARE(id1.size(), 22);
+        QCOMPARE(id1, id2);
+
+        QVERIFY(LocalScanner::isAudioExtension("MP3"));
+        QVERIFY(LocalScanner::isAudioExtension("m4a"));
+        QVERIFY(!LocalScanner::isAudioExtension("txt"));
+        QCOMPARE(LocalScanner::codecFromMimeOrExt("audio/mp4", "/x/a.bin"), QStringLiteral("m4a"));
+        QCOMPARE(LocalScanner::codecFromMimeOrExt("audio/mpeg", "/x/a.bin"), QStringLiteral("mp3"));
+        QCOMPARE(LocalScanner::codecFromMimeOrExt("", "/x/a.FLAC"), QStringLiteral("flac"));
+
+        LocalScanner::ScannedTrack t;
+        t.filePath = "/storage/emulated/0/Download/Ray Charles - What A Wonderful World.mp3";
+        t.title = "Ray Charles - What A Wonderful World";
+        t.artist = "<unknown>";
+        t.album = "Download";
+        t.codec = "audio/mpeg";
+        LocalScanner::normalizeMetadata(t);
+        QCOMPARE(t.artist, QStringLiteral("Ray Charles"));
+        QCOMPARE(t.title, QStringLiteral("What A Wonderful World"));
+        QCOMPARE(t.album, QString());
+        QCOMPARE(t.codec, QStringLiteral("mp3"));
+
+        const QString sampleJson = R"([
+            {"path":"/storage/emulated/0/Download/Spotube/bad guy.m4a","title":"bad guy","artist":"Billie Eilish","album":"WWAFAWDWG","duration":194.1,"size":3187284,"mime":"audio/mp4"},
+            {"path":"/storage/emulated/0/Download/tiny.mp3","title":"tiny","artist":"","album":"","duration":1.0,"size":100,"mime":"audio/mpeg"}
+        ])";
+        const auto parsed = LocalScanner::parseAndroidJson(sampleJson);
+        QCOMPARE(parsed.size(), 1);
+        QCOMPARE(parsed.first().title, QStringLiteral("bad guy"));
+        QCOMPARE(parsed.first().artist, QStringLiteral("Billie Eilish"));
+        QCOMPARE(parsed.first().codec, QStringLiteral("m4a"));
+    }
+
+    void localScannerSyncAndSafety()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dl = dir.path() + "/Download";
+        const QString spotube = dl + "/Spotube";
+        const QString music = dir.path() + "/Music";
+        const QString hidden = dl + "/.hidden";
+        QVERIFY(QDir().mkpath(spotube));
+        QVERIFY(QDir().mkpath(music));
+        QVERIFY(QDir().mkpath(hidden));
+
+        auto writeBytes = [](const QString &path, int n) {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QByteArray(n, 'a'));
+            f.close();
+        };
+        const QString f1 = spotube + "/Billie Eilish - bad guy.m4a";
+        const QString f2 = dl + "/Ray Charles - What A Wonderful World.mp3";
+        const QString f3 = music + "/HEAVEN FUNK.m4a";
+        const QString fManaged = music + "/ManagedTrack.m4a";
+        writeBytes(f1, 20000);
+        writeBytes(f2, 20000);
+        writeBytes(f3, 20000);
+        writeBytes(fManaged, 20000);
+        writeBytes(dl + "/notes.txt", 20000);
+        writeBytes(dl + "/tiny.mp3", 1024);
+        writeBytes(hidden + "/secret.mp3", 20000);
+
+        Database db;
+        QString err;
+        QVERIFY2(db.open(dir.path() + "/orpheus.db", &err), qPrintable(err));
+
+        // Fichier déjà géré par Orpheus : doit être ignoré par le scanner.
+        Track yt;
+        yt.ytId = "dQw4w9WgXcQ";
+        yt.title = "Managed";
+        yt.artist = "Bot";
+        const Track savedYt = db.upsertTrack(yt);
+        db.setFile(savedYt.id, fManaged, "opus", 128, 20000, 180);
+
+        const auto scanned = LocalScanner::scanDirectories({dl, music});
+        QCOMPARE(scanned.size(), 4);  // f1, f2, f3, fManaged (txt/tiny/hidden exclus)
+
+        const auto res1 = LocalScanner::syncTracks(db, scanned);
+        QVERIFY(res1.playlistId > 0);
+        QCOMPARE(res1.total, 3);
+        QCOMPARE(res1.added, 3);
+        QCOMPARE(res1.removed, 0);
+
+        const auto pl = db.playlist(res1.playlistId);
+        QVERIFY(pl.has_value());
+        QCOMPARE(pl->name, QStringLiteral("Fichiers locaux"));
+        QCOMPARE(pl->kind, QStringLiteral("local"));
+        QCOMPARE(pl->sourceRef, QStringLiteral("device"));
+        QCOMPARE(db.deletePlaylist(res1.playlistId), false);
+
+        const QList<Track> tracks = db.playlistTracks(res1.playlistId);
+        QCOMPARE(tracks.size(), 3);
+        for (const Track &t : tracks) {
+            QVERIFY(t.isDeviceLocal());
+            QCOMPARE(t.state, QStringLiteral("ready"));
+        }
+
+        // Sécurité : ni rangement ni éviction ne doivent toucher les fichiers local_.
+        const QString libDir = dir.path() + "/orpheus_lib";
+        QVERIFY(QDir().mkpath(libDir));
+        QCOMPARE(db.tracksToPlace(libDir).contains(tracks.first().id), false);
+        for (const Track &c : db.evictionCandidates())
+            QVERIFY(!c.isDeviceLocal());
+
+        // Idempotence.
+        const auto res2 = LocalScanner::syncTracks(db, scanned);
+        QCOMPARE(res2.playlistId, res1.playlistId);
+        QCOMPARE(res2.total, 3);
+        QCOMPARE(res2.added, 0);
+        QCOMPARE(res2.removed, 0);
+
+        // Suppression externe d'un fichier : retiré de la playlist, les autres restent intacts.
+        QVERIFY(QFile::remove(f2));
+        const auto res3 = LocalScanner::syncTracks(db, LocalScanner::scanDirectories({dl, music}));
+        QCOMPARE(res3.total, 2);
+        QCOMPARE(res3.added, 0);
+        QCOMPARE(res3.removed, 1);
+        QVERIFY(QFileInfo::exists(f1));
+        QVERIFY(QFileInfo::exists(f3));
     }
 };
 

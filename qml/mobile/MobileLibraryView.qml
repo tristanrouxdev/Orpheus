@@ -88,6 +88,7 @@ Item {
         const kind = pl.kind || ""
         const kindLabel = kind === "spotify" ? "Spotify"
                         : kind === "youtube" ? "YouTube"
+                        : kind === "local" ? "Appareil"
                         : "Playlist"
         const count = pl.trackCount || 0
         const sizeText = pl.diskSizeText || "0 octet"

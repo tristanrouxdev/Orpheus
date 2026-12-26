@@ -151,6 +151,27 @@ ScrollView {
         }
 
         Card {
+            title: "Fichiers locaux (Download & Music)"
+            subtitle: "Détecte automatiquement vos fichiers audio (.mp3, .m4a, .flac, .opus…) dans Download et Music, sans déplacer ni supprimer vos fichiers."
+            OCheckBox {
+                text: "Détecter automatiquement au démarrage"
+                checked: backend.settingBool("local_auto_scan", true)
+                onToggled: backend.setSetting("local_auto_scan", checked ? "true" : "false")
+            }
+            RowLayout {
+                spacing: 10
+                PillButton {
+                    text: backend.localScanning ? "Analyse…" : "Actualiser les fichiers locaux"
+                    iconName: "sync"
+                    primary: true
+                    enabled: !backend.localScanning
+                    onClicked: backend.scanLocalAudio(true)
+                }
+                Spinner { visible: backend.localScanning }
+            }
+        }
+
+        Card {
             title: "Depuis un lien"
             subtitle: "Playlist YouTube / YouTube Music, ou playlist / album Spotify (les playlists publiques fonctionnent en entier, même sans compte)."
             RowLayout {

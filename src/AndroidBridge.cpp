@@ -112,6 +112,37 @@ bool requestStoragePermission()
     return QJniObject::callStaticMethod<jboolean>(kClass, "requestStoragePermission", "(Landroid/content/Context;)Z", ctx.object());
 }
 
+bool hasAudioPermission()
+{
+    const QJniObject ctx = QNativeInterface::QAndroidApplication::context();
+    return QJniObject::callStaticMethod<jboolean>(kClass, "hasAudioPermission", "(Landroid/content/Context;)Z", ctx.object());
+}
+
+bool requestAudioPermission()
+{
+    const QJniObject ctx = QNativeInterface::QAndroidApplication::context();
+    return QJniObject::callStaticMethod<jboolean>(kClass, "requestAudioPermission", "(Landroid/content/Context;)Z", ctx.object());
+}
+
+void scanLocalAudio(QObject *receiver, const QString &coversDir, std::function<void(QString)> done)
+{
+    QPointer<QObject> guard = receiver;
+    QThreadPool::globalInstance()->start([guard, coversDir, done = std::move(done)] {
+        const QJniObject ctx = QNativeInterface::QAndroidApplication::context();
+        const QString json = QJniObject::callStaticObjectMethod(
+                                 kClass, "scanLocalAudio",
+                                 "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;", ctx.object(),
+                                 QJniObject::fromString(coversDir).object<jstring>())
+                                 .toString();
+        QMetaObject::invokeMethod(
+            qApp, [guard, done, json] {
+                if (guard)
+                    done(json);
+            },
+            Qt::QueuedConnection);
+    });
+}
+
 void showSpotifyLogin()
 {
     const QJniObject ctx = QNativeInterface::QAndroidApplication::context();

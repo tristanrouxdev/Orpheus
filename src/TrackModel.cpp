@@ -14,6 +14,8 @@ QString TrackModel::cover(const Track &t) const
     }
     if (t.thumbnail.startsWith(QLatin1String("http")))
         return t.thumbnail;
+    if (t.isDeviceLocal())
+        return {};
     return t.ytId.isEmpty() ? QString() : thumbUrl(t.ytId);
 }
 

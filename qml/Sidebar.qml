@@ -206,7 +206,7 @@ Rectangle {
 
                 NavItem {
                     anchors.fill: parent
-                    iconName: ({ "cache": "disk", "youtube": "youtube", "spotify": "spotify" })[slot.modelData.kind] || "music"
+                    iconName: ({ "cache": "disk", "local": "disk", "youtube": "youtube", "spotify": "spotify" })[slot.modelData.kind] || "music"
                     label: slot.modelData.name
                     count: slot.modelData.trackCount
                     active: slot.active

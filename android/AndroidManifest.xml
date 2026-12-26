@@ -19,6 +19,9 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Dossier par playlist dans Music : Android 9 et 10 seulement, inutile ensuite -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+    <!-- Détection automatique des fichiers audio locaux (Download, Music) -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <supports-screens
         android:anyDensity="true"
         android:largeScreens="true"

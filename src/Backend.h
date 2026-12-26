@@ -11,6 +11,7 @@
 #include "GenreService.h"
 #include "Importer.h"
 #include "JamController.h"
+#include "LocalScanner.h"
 #include "LyricsService.h"
 #include "Paths.h"
 #include "Player.h"
@@ -68,6 +69,8 @@ class Backend : public QObject {
     // Divers
     Q_PROPERTY(QString downloadsText READ downloadsText NOTIFY downloadsChanged)
     Q_PROPERTY(int downloadsCount READ downloadsCount NOTIFY downloadsChanged)
+    Q_PROPERTY(bool localScanning READ localScanning NOTIFY localScanChanged)
+    Q_PROPERTY(bool localAudioPermission READ localAudioPermission NOTIFY localScanChanged)
     Q_PROPERTY(bool spotifyConnected READ spotifyConnected NOTIFY accountsChanged)
     Q_PROPERTY(QString spotifyUser READ spotifyUser NOTIFY accountsChanged)
     Q_PROPERTY(QString spotifyRedirect READ spotifyRedirect CONSTANT)
@@ -150,6 +153,8 @@ public:
 
     QString downloadsText() const;
     int downloadsCount() const { return m_dl->activeCount() + m_dl->queuedCount(); }
+    bool localScanning() const { return m_localScanning; }
+    bool localAudioPermission() const;
     bool spotifyConnected() const { return m_spotify->isConnected(); }
     QString spotifyUser() const { return m_spotify->userName(); }
     QString spotifyRedirect() const { return Spotify::RedirectUri; }
@@ -250,6 +255,7 @@ public:
     Q_INVOKABLE void spotifyConnectInApp();
     Q_INVOKABLE void spotifySessionLogout();
     Q_INVOKABLE void updateYtDlp();
+    Q_INVOKABLE void scanLocalAudio(bool userInitiated = true);
 
     // Statistiques : days = 7, 30, 365… ou 0 pour tout l'historique.
     Q_INVOKABLE void loadStats(int days);
@@ -278,6 +284,7 @@ signals:
     void statsChanged();
     void stylesCatalogChanged();
     void stylesStatusChanged();
+    void localScanChanged();
     void toast(const QString &message, bool error);
 
 private:
@@ -303,6 +310,7 @@ private:
     // Signale les playlists distantes déjà importées (clé « imported »).
     void markImported();
     void finishSpotifyConnect(const QString &error);
+    void finishLocalScan(const QList<LocalScanner::ScannedTrack> &tracks, bool userInitiated);
     bool jamBlocks();  // action locale impossible pendant un Jam (avec message)
 
     Paths m_paths;
@@ -337,6 +345,9 @@ private:
     bool m_remoteLoading = false;
     bool m_spotifyConnecting = false;
     QString m_spotifyError;
+    bool m_localScanning = false;
+    bool m_waitingAudioPerm = false;
+    bool m_waitingAudioPermUser = false;
     QString m_ytdlpVersion;
     // Statistiques
     int m_statsDays = 30;

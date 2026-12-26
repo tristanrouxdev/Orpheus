@@ -275,6 +275,20 @@ std::optional<Track> Database::trackByYt(const QString &ytId) const
     return v.isEmpty() ? std::nullopt : std::optional(v.first());
 }
 
+std::optional<Track> Database::trackByFilePath(const QString &filePath) const
+{
+    const QString clean = QDir::cleanPath(filePath);
+    if (clean.isEmpty())
+        return std::nullopt;
+    const auto v = queryTracks(QStringLiteral("SELECT %1 FROM tracks WHERE file_path = ? LIMIT 1").arg(kTrackCols), {clean});
+    return v.isEmpty() ? std::nullopt : std::optional(v.first());
+}
+
+QList<Track> Database::deviceLocalTracks() const
+{
+    return queryTracks(QStringLiteral("SELECT %1 FROM tracks WHERE substr(yt_id, 1, 6) = 'local_' ORDER BY id").arg(kTrackCols));
+}
+
 std::optional<Track> Database::findLocalMatch(const QString &spotifyId, const QString &artist, const QString &title) const
 {
     if (!spotifyId.isEmpty()) {
@@ -325,8 +339,8 @@ void Database::setFilePath(qint64 id, const QString &path)
 
 void Database::setPlaylistFolder(qint64 id, const QString &folder)
 {
-    // « Cache local » n'a pas de dossier propre : c'est la bibliothèque d'Orpheus.
-    exec(db(), "UPDATE playlists SET folder = ? WHERE id = ? AND kind != 'cache'", {nullable(folder), id});
+    // « Cache local » et « Fichiers locaux » n'ont pas de dossier propre.
+    exec(db(), "UPDATE playlists SET folder = ? WHERE id = ? AND kind NOT IN ('cache', 'local')", {nullable(folder), id});
     ++m_layoutVersion;
 }
 
@@ -335,7 +349,7 @@ QString Database::folderForTrack(qint64 trackId) const
     // Première playlist (ordre de la barre latérale) contenant le morceau et ayant un dossier.
     QSqlQuery q = exec(db(),
                        "SELECT p.folder FROM playlist_tracks pt JOIN playlists p ON p.id = pt.playlist_id "
-                       "WHERE pt.track_id = ? AND p.kind != 'cache' AND p.folder IS NOT NULL AND p.folder != '' "
+                       "WHERE pt.track_id = ? AND p.kind NOT IN ('cache', 'local') AND p.folder IS NOT NULL AND p.folder != '' "
                        "ORDER BY p.sort_order, p.name COLLATE NOCASE LIMIT 1",
                        {trackId});
     return q.next() ? q.value(0).toString() : QString();
@@ -343,13 +357,15 @@ QString Database::folderForTrack(qint64 trackId) const
 
 QList<qint64> Database::tracksToPlace(const QString &libraryDir) const
 {
-    // Morceaux en local rangés hors de la bibliothèque, ou présents dans une playlist à dossier.
+    // Morceaux en local rangés hors de la bibliothèque, ou présents dans une playlist à dossier
+    // (les fichiers de l'appareil détectés dans Download / Music ne sont jamais déplacés).
     const QString prefix = QDir::cleanPath(libraryDir) + '/';
     QSqlQuery q = exec(db(),
-                       "SELECT id FROM tracks WHERE state = 'ready' AND file_path IS NOT NULL AND ("
+                       "SELECT id FROM tracks WHERE state = 'ready' AND file_path IS NOT NULL "
+                       "AND substr(yt_id, 1, 6) != 'local_' AND ("
                        " substr(file_path, 1, ?) != ? OR id IN (SELECT pt.track_id FROM playlist_tracks pt "
                        " JOIN playlists p ON p.id = pt.playlist_id "
-                       " WHERE p.kind != 'cache' AND p.folder IS NOT NULL AND p.folder != ''))",
+                       " WHERE p.kind NOT IN ('cache', 'local') AND p.folder IS NOT NULL AND p.folder != ''))",
                        {prefix.size(), prefix});
     QList<qint64> out;
     while (q.next())
@@ -546,7 +562,8 @@ QPair<qint64, int> Database::cacheSize() const
 
 QList<Track> Database::evictionCandidates() const
 {
-    return queryTracks(QStringLiteral("SELECT %1 FROM tracks t WHERE state = 'ready' AND NOT EXISTS ("
+    return queryTracks(QStringLiteral("SELECT %1 FROM tracks t WHERE state = 'ready' "
+                                      "AND substr(t.yt_id, 1, 6) != 'local_' AND NOT EXISTS ("
                                       " SELECT 1 FROM playlist_tracks pt JOIN playlists p ON p.id = pt.playlist_id"
                                       " WHERE pt.track_id = t.id AND p.kind != 'cache') "
                                       "ORDER BY COALESCE(last_played, added_at) ASC")
@@ -660,6 +677,9 @@ void Database::renamePlaylist(qint64 id, const QString &name)
 bool Database::deletePlaylist(qint64 id)
 {
     if (id == m_cachePlaylist)
+        return false;
+    QSqlQuery kq = exec(db(), "SELECT kind FROM playlists WHERE id = ?", {id});
+    if (kq.next() && kq.value(0).toString() == QLatin1String("local"))
         return false;
     ++m_layoutVersion;
     exec(db(), "DELETE FROM playlists WHERE id = ?", {id});

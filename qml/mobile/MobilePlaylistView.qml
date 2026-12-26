@@ -14,6 +14,7 @@ Item {
 
     readonly property var p: backend.currentPlaylist
     readonly property bool isCache: (p.kind || "") === "cache"
+    readonly property bool isLocal: (p.kind || "") === "local"
     readonly property color headerColor: (p && p.accentColor)
         ? p.accentColor
         : (isCache ? MobileTheme.cacheHeaderTop : MobileTheme.defaultAccent)
@@ -21,7 +22,7 @@ Item {
                                     && !(p.sourceRef || "").startsWith("pasted:")
     readonly property bool isPlayingThis: backend.playingPlaylistId === p.id && backend.hasTrack
     readonly property bool filtering: backend.playlistFilter !== ""
-    readonly property bool editable: !isCache && !filtering && backend.playlistSort === "order"
+    readonly property bool editable: !isCache && !isLocal && !filtering && backend.playlistSort === "order"
                                      && backend.playlistStyleFilter === ""
 
     readonly property var sortOptions: [
@@ -308,6 +309,7 @@ Item {
                     spacing: 6
 
                     AbstractButton {
+                        visible: !root.isLocal
                         readonly property bool allReady: (root.p.trackCount || 0) > 0
                                                          && (root.p.readyCount || 0) >= (root.p.trackCount || 0)
                         Layout.preferredWidth: 40
@@ -329,11 +331,13 @@ Item {
                     }
 
                     AbstractButton {
-                        visible: root.canSync
+                        visible: root.canSync || root.isLocal
+                        enabled: !root.isLocal || !backend.localScanning
+                        opacity: enabled ? 1.0 : 0.45
                         Layout.preferredWidth: 40
                         Layout.preferredHeight: 40
                         focusPolicy: Qt.NoFocus
-                        onClicked: backend.syncPlaylist(root.p.id)
+                        onClicked: root.isLocal ? backend.scanLocalAudio(true) : backend.syncPlaylist(root.p.id)
                         background: Rectangle {
                             radius: 20
                             color: parent.down ? "#22FFFFFF" : "transparent"
@@ -472,7 +476,7 @@ Item {
                         }
 
                         FilterPill {
-                            visible: !root.isCache
+                            visible: !root.isCache && !root.isLocal
                             iconName: "disk"
                             label: "Dossier"
                             outlinedActive: !!(root.p && root.p.folder)
@@ -504,6 +508,7 @@ Item {
 
             onOpenMenu: (r) => root.openTrackMenu("playlist", r, {
                 trackId: trackId,
+                ytId: model ? (model.ytId || "") : "",
                 title: title,
                 artist: artist,
                 cover: cover,
@@ -543,7 +548,9 @@ Item {
                         ? "Aucun morceau avec le style « " + backend.playlistStyleFilter + " »."
                         : root.isCache
                             ? "Les morceaux que vous écoutez apparaîtront ici."
-                            : "Playlist vide — ajoutez des morceaux depuis la recherche."
+                            : root.isLocal
+                                ? "Aucun fichier audio détecté dans Download ou Music."
+                                : "Playlist vide — ajoutez des morceaux depuis la recherche."
             }
         }
     }

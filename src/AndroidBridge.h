@@ -39,6 +39,10 @@ void requestNotificationPermission();
 QString sharedStorage();
 // Android 9 et 10 : true si la permission d'écrire dans le stockage partagé manquait (elle est demandée).
 bool requestStoragePermission();
+// Lecture des fichiers audio de l'appareil (Download, Music) via MediaStore.
+bool hasAudioPermission();
+bool requestAudioPermission();
+void scanLocalAudio(QObject *receiver, const QString &coversDir, std::function<void(QString json)> done);
 // Page de connexion de Spotify ; le cookie de session arrive par Backend::spotifyConnectCookie().
 void showSpotifyLogin();
 // Bouton Retour pendant la lecture : l'application passe en arrière-plan au lieu de quitter.

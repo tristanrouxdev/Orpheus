@@ -48,6 +48,7 @@ add_library(orpheus_core STATIC
     src/Paths.cpp
     src/Track.cpp
     src/CoverColor.cpp
+    src/LocalScanner.cpp
     src/Database.cpp
     src/Matcher.cpp
     src/YtDlp.cpp

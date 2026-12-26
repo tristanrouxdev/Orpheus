@@ -16,6 +16,7 @@ MobileBottomSheet {
     readonly property bool inQueue: listName === "queue" || listName === "jam"
     readonly property string trackState: trackInfo.trackState || ""
     readonly property int trackIdNum: Number(trackInfo.trackId || 0)
+    readonly property bool isDeviceLocal: (trackInfo.ytId || "").startsWith("local_")
 
     function openFor(list, row, info, isEditable) {
         listName = list
@@ -152,6 +153,7 @@ MobileBottomSheet {
             onClicked: root.playlistPicker = true
         }
         ActionRow {
+            visible: !root.isDeviceLocal
             iconName: root.trackState === "ready" ? "trash" : "download-circle"
             label: root.trackState === "ready" ? "Supprimer le fichier local" : "Télécharger en local"
             enabled: root.trackState !== "downloading" && root.trackState !== "queued"
@@ -175,6 +177,7 @@ MobileBottomSheet {
             }
         }
         ActionRow {
+            visible: !root.isDeviceLocal
             iconName: "link"
             label: "Copier le lien YouTube"
             onClicked: {

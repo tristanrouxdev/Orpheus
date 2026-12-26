@@ -6,8 +6,11 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QLocale>
+#include <QPointer>
 #include <QRandomGenerator>
+#include <QStandardPaths>
 #include <QTemporaryFile>
+#include <QThreadPool>
 #include <QUrl>
 #include <algorithm>
 
@@ -179,6 +182,19 @@ bool Backend::init(QString *error)
     // Une seule vérification des mises à jour au lancement (désactivable).
     if (m_db.settingBool("update_check", true))
         QTimer::singleShot(4000, m_updates, &UpdateChecker::check);
+#ifdef Q_OS_ANDROID
+    connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationActive && m_waitingAudioPerm) {
+            const bool user = m_waitingAudioPermUser;
+            m_waitingAudioPerm = false;
+            emit localScanChanged();
+            if (AndroidBridge::hasAudioPermission())
+                scanLocalAudio(user);
+        }
+    });
+#endif
+    if (m_db.settingBool("local_auto_scan", true) && qEnvironmentVariableIsEmpty("ORPHEUS_SCREENSHOT"))
+        QTimer::singleShot(2500, this, [this] { scanLocalAudio(false); });
     loadStats(m_statsDays);
     return true;
 }
@@ -194,6 +210,8 @@ QString Backend::resolveCoverUrl(const QString &ytId, const QString &thumbnail) 
     }
     if (thumbnail.startsWith(QLatin1String("http")))
         return thumbnail;
+    if (ytId.startsWith(QLatin1String("local_")))
+        return {};
     return ytId.isEmpty() ? QString() : thumbUrl(ytId);
 }
 
@@ -567,12 +585,16 @@ void Backend::trackAction(const QString &list, int row, const QString &action, c
             emit toast(QStringLiteral("Téléchargement ajouté à la file"), false);
         });
     } else if (action == "deleteFile" && t.id > 0) {
+        if (t.isDeviceLocal()) {
+            emit toast(QStringLiteral("Fichier de l'appareil non supprimé"), false);
+            return;
+        }
         m_dl->removeFile(t.id);
         if (auto fresh = m_db.track(t.id))
             m->updateTrack(*fresh);
         scheduleRefresh();
         emit toast(QStringLiteral("Fichier local supprimé"), false);
-    } else if (action == "copyLink" && !t.ytId.isEmpty()) {
+    } else if (action == "copyLink" && !t.ytId.isEmpty() && !t.isDeviceLocal()) {
         copyText(watchUrl(t.ytId));
         emit toast(QStringLiteral("Lien copié"), false);
     } else if (action == "removeFromPlaylist" && m_currentPlaylistId > 0) {
@@ -650,7 +672,12 @@ void Backend::addToJam(const QList<Track> &tracks)
     // Morceaux déjà identifiés : envoyés tels quels ; sinon (résultat Spotify) on
     // cherche d'abord la source YouTube, que chacun téléchargera de son côté.
     QList<Track> ready;
+    bool skippedLocal = false;
     for (const Track &t : tracks) {
+        if (t.isDeviceLocal()) {
+            skippedLocal = true;
+            continue;
+        }
         if (!t.ytId.isEmpty()) {
             ready.append(t);
             continue;
@@ -667,8 +694,11 @@ void Backend::addToJam(const QList<Track> &tracks)
                 emit toast(QStringLiteral("Déjà dans le Jam : %1").arg(r->title), false);
         });
     }
-    if (ready.isEmpty())
+    if (ready.isEmpty()) {
+        if (skippedLocal)
+            emit toast(QStringLiteral("Les fichiers locaux de l'appareil ne peuvent pas être partagés dans un Jam"), false);
         return;
+    }
     const int n = m_jam->add(ready);
     if (n == 1)
         emit toast(QStringLiteral("Ajouté au Jam : %1").arg(ready.first().title), false);
@@ -1399,4 +1429,81 @@ void Backend::loadStats(int days)
                                           {"tracks", a.tracks},
                                           {"share", double(a.plays) / maxPlays}});
     emit statsChanged();
+}
+
+// ---------- Fichiers audio locaux (Download & Music) ----------
+
+bool Backend::localAudioPermission() const
+{
+#ifdef Q_OS_ANDROID
+    return AndroidBridge::hasAudioPermission();
+#else
+    return true;
+#endif
+}
+
+void Backend::scanLocalAudio(bool userInitiated)
+{
+    if (m_localScanning)
+        return;
+#ifdef Q_OS_ANDROID
+    if (!AndroidBridge::hasAudioPermission()) {
+        m_waitingAudioPerm = true;
+        m_waitingAudioPermUser = userInitiated;
+        AndroidBridge::requestAudioPermission();
+        if (userInitiated)
+            emit toast(QStringLiteral("Autorisez l'accès à l'audio pour détecter vos fichiers dans Download et Music"), false);
+        emit localScanChanged();
+        return;
+    }
+    m_localScanning = true;
+    emit localScanChanged();
+    AndroidBridge::scanLocalAudio(this, m_paths.covers, [this, userInitiated](QString json) {
+        finishLocalScan(LocalScanner::parseAndroidJson(json), userInitiated);
+    });
+#else
+    if (!userInitiated && !qEnvironmentVariableIsEmpty("ORPHEUS_HOME"))
+        return;
+    const QStringList dirs = {
+        QStandardPaths::writableLocation(QStandardPaths::DownloadLocation),
+        QStandardPaths::writableLocation(QStandardPaths::MusicLocation),
+    };
+    m_localScanning = true;
+    emit localScanChanged();
+    QPointer<Backend> guard = this;
+    QThreadPool::globalInstance()->start([guard, dirs, userInitiated] {
+        const auto tracks = LocalScanner::scanDirectories(dirs);
+        QMetaObject::invokeMethod(
+            qApp, [guard, tracks, userInitiated] {
+                if (guard)
+                    guard->finishLocalScan(tracks, userInitiated);
+            },
+            Qt::QueuedConnection);
+    });
+#endif
+}
+
+void Backend::finishLocalScan(const QList<LocalScanner::ScannedTrack> &tracks, bool userInitiated)
+{
+    m_localScanning = false;
+    const auto res = LocalScanner::syncTracks(m_db, tracks);
+    refreshPlaylists();
+    if (res.playlistId > 0 && m_currentPlaylistId == res.playlistId)
+        openPlaylist(res.playlistId);
+    if (res.playlistId > 0 && res.added > 0)
+        m_genres->enqueuePlaylist(res.playlistId, false);
+    emit localScanChanged();
+
+    if (userInitiated) {
+        if (res.total == 0) {
+            emit toast(QStringLiteral("Aucun fichier audio trouvé dans Download ou Music"), false);
+        } else if (res.added > 0 || res.removed > 0) {
+            const QString removedPart = res.removed > 0 ? QStringLiteral(", %1 retiré(s)").arg(res.removed) : QString();
+            emit toast(QStringLiteral("%1 morceaux locaux (%2 ajouté(s)%3)").arg(res.total).arg(res.added).arg(removedPart), false);
+        } else {
+            emit toast(QStringLiteral("Fichiers locaux à jour (%1 morceaux)").arg(res.total), false);
+        }
+    } else if (res.added > 0) {
+        emit toast(QStringLiteral("%1 morceau(x) local(aux) détecté(s) dans Download & Music").arg(res.added), false);
+    }
 }

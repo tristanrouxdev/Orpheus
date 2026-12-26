@@ -385,6 +385,27 @@ ScrollView {
         }
 
         Card {
+            title: "Fichiers locaux (Download & Music)"
+            subtitle: "Détecte automatiquement vos fichiers audio (.mp3, .m4a, .flac, .opus…) dans Download et Music, sans déplacer ni supprimer vos fichiers."
+            Toggle {
+                key: "local_auto_scan"
+                def: true
+                label: "Détecter automatiquement au démarrage"
+            }
+            RowLayout {
+                spacing: 10
+                PillButton {
+                    text: backend.localScanning ? "Analyse…" : "Actualiser les fichiers locaux"
+                    iconName: "sync"
+                    primary: true
+                    enabled: !backend.localScanning
+                    onClicked: backend.scanLocalAudio(true)
+                }
+                Spinner { visible: backend.localScanning }
+            }
+        }
+
+        Card {
             id: storageCard
             // Playlists triées de la plus lourde à la plus légère.
             readonly property var rows: backend.playlists.slice().sort((a, b) => b.diskSize - a.diskSize)
@@ -408,7 +429,7 @@ ScrollView {
                     contentItem: RowLayout {
                         spacing: 12
                         Icon {
-                            iconName: ({ "cache": "disk", "youtube": "youtube", "spotify": "spotify" })[srow.modelData.kind] || "music"
+                            iconName: ({ "cache": "disk", "local": "disk", "youtube": "youtube", "spotify": "spotify" })[srow.modelData.kind] || "music"
                             size: 16; color: OTheme.muted
                         }
                         ColumnLayout {
