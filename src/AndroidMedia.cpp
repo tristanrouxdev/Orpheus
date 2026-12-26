@@ -51,6 +51,17 @@ void JNICALL nativeSpotifyCookie(JNIEnv *, jclass, jstring cookie)
         Qt::QueuedConnection);
 }
 
+void JNICALL nativeDeepLink(JNIEnv *, jclass, jstring uri)
+{
+    const QString u = QJniObject(uri).toString();
+    QMetaObject::invokeMethod(
+        qApp, [u] {
+            if (g_backend)
+                g_backend->handleDeepLink(u);
+        },
+        Qt::QueuedConnection);
+}
+
 }  // namespace
 
 void setupAndroidMedia(Backend *backend)
@@ -59,8 +70,9 @@ void setupAndroidMedia(Backend *backend)
     const JNINativeMethod methods[] = {
         {"nativeCommand", "(Ljava/lang/String;)V", reinterpret_cast<void *>(nativeCommand)},
         {"nativeSpotifyCookie", "(Ljava/lang/String;)V", reinterpret_cast<void *>(nativeSpotifyCookie)},
+        {"nativeDeepLink", "(Ljava/lang/String;)V", reinterpret_cast<void *>(nativeDeepLink)},
     };
-    QJniEnvironment().registerNativeMethods("io/github/killex8569/orpheus/OrpheusAndroid", methods, 2);
+    QJniEnvironment().registerNativeMethods("io/github/killex8569/orpheus/OrpheusAndroid", methods, 3);
     AndroidBridge::requestNotificationPermission();
 
     // Notification mise à jour seulement quand ce qu'elle affiche change. La position avance

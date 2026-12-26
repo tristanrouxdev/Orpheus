@@ -49,6 +49,9 @@ bool canInstallPackages();
 QString installApk(const QString &apkPath);
 // Page de connexion de Spotify ; le cookie de session arrive par Backend::spotifyConnectCookie().
 void showSpotifyLogin();
+// Partage natif Android (feuille de partage) et liens profonds orpheus://collab.
+void shareText(const QString &title, const QString &text);
+QString consumePendingDeepLink();
 // Bouton Retour pendant la lecture : l'application passe en arrière-plan au lieu de quitter.
 void moveTaskToBack();
 

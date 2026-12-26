@@ -9,10 +9,12 @@
 
 #include <QTimer>
 
+#include "CollabService.h"
 #include "CoverColor.h"
 #include "Database.h"
 #include "Downloader.h"
 #include "GenreService.h"
+#include "HomeFeedService.h"
 #include "Importer.h"
 #include "Jam.h"
 #include "LocalScanner.h"
@@ -1059,6 +1061,160 @@ private slots:
             "{\"version\":\"1.3.8\",\"apkUrl\":\"https://evil.example/Orpheus.apk\"}";
         QVERIFY(!UpdateChecker::parseManifestJson(unsafeJson).valid);
         QVERIFY(!UpdateChecker::parseManifestJson("not json").valid);
+    }
+
+    void collabDatabaseAndInviteParsing()
+    {
+        // Validation relais
+        QVERIFY(CollabService::isValidRelayUrl("https://orpheus-collab.example.workers.dev"));
+        QVERIFY(CollabService::isValidRelayUrl("http://127.0.0.1:8787"));
+        QVERIFY(CollabService::isValidRelayUrl("http://192.168.1.10:8787"));
+        QVERIFY(!CollabService::isValidRelayUrl("http://evil.example"));
+        QVERIFY(!CollabService::isValidRelayUrl("ftp://example.com"));
+
+        // Parsing des 3 formats d'invitation
+        const auto inv1 = CollabService::parseInvite(
+            "orpheus://collab?id=abc123def456&token=0123456789abcdef0123456789abcdef&relay=https%3A%2F%2Frelay.example.workers.dev");
+        QVERIFY(inv1.valid);
+        QCOMPARE(inv1.collabId, QStringLiteral("abc123def456"));
+        QCOMPARE(inv1.editToken, QStringLiteral("0123456789abcdef0123456789abcdef"));
+        QCOMPARE(inv1.relayUrl, QStringLiteral("https://relay.example.workers.dev"));
+
+        const auto inv2 = CollabService::parseInvite(
+            "https://relay.example.workers.dev/join/abc123def456#0123456789abcdef0123456789abcdef");
+        QVERIFY(inv2.valid);
+        QCOMPARE(inv2.collabId, QStringLiteral("abc123def456"));
+        QCOMPARE(inv2.relayUrl, QStringLiteral("https://relay.example.workers.dev"));
+
+        const auto inv3 = CollabService::parseInvite(
+            "orpheus-collab:abc123def456:0123456789abcdef0123456789abcdef",
+            "https://default.example.workers.dev");
+        QVERIFY(inv3.valid);
+        QCOMPARE(inv3.relayUrl, QStringLiteral("https://default.example.workers.dev"));
+
+        QVERIFY(!CollabService::parseInvite("https://relay.example.workers.dev/join/short#bad").valid);
+        QVERIFY(!CollabService::parseInvite("orpheus://collab?id=abc123def456").valid);
+
+        QCOMPARE(CollabService::buildInviteUrl("https://relay.example.workers.dev/", "abc123def456",
+                                               "0123456789abcdef0123456789abcdef"),
+                 QStringLiteral("https://relay.example.workers.dev/join/abc123def456#0123456789abcdef0123456789abcdef"));
+
+        // Persistence SQLite : collab_playlists, added_by, pending ops, replacePlaylistTracksOrder
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Database db;
+        QString err;
+        QVERIFY(db.open(dir.path() + "/collab.db", &err));
+
+        const qint64 pid = db.createPlaylist("Soirée", "collab", "collab:abc123def456");
+        CollabMeta meta;
+        meta.playlistId = pid;
+        meta.relayUrl = "https://relay.example.workers.dev";
+        meta.collabId = "abc123def456";
+        meta.editToken = "0123456789abcdef0123456789abcdef";
+        meta.version = 3;
+        meta.members = {"Alice", "Bob"};
+        meta.lastSynced = 12345;
+        db.upsertCollabMeta(meta);
+
+        const auto loadedMeta = db.collabMeta(pid);
+        QVERIFY(loadedMeta.has_value());
+        QCOMPARE(loadedMeta->collabId, QStringLiteral("abc123def456"));
+        QCOMPARE(loadedMeta->version, qint64(3));
+        QCOMPARE(loadedMeta->members, QStringList({"Alice", "Bob"}));
+        QCOMPARE(db.collabPlaylistByRemoteId("abc123def456").value_or(0), pid);
+
+        Track t1; t1.ytId = "aaaaaaaaaaa"; t1.title = "One"; t1.artist = "Art A";
+        Track t2; t2.ytId = "bbbbbbbbbbb"; t2.title = "Two"; t2.artist = "Art B";
+        const Track s1 = db.upsertTrack(t1);
+        const Track s2 = db.upsertTrack(t2);
+        db.addToPlaylist(pid, s1.id, "Alice");
+        db.addToPlaylist(pid, s2.id, "Bob");
+
+        const QList<Track> pts = db.playlistTracks(pid);
+        QCOMPARE(pts.size(), 2);
+        QCOMPARE(pts[0].playlistAddedBy, QStringLiteral("Alice"));
+        QCOMPARE(pts[1].playlistAddedBy, QStringLiteral("Bob"));
+
+        const auto pl = db.playlist(pid);
+        QVERIFY(pl.has_value());
+        QCOMPARE(pl->kind, QStringLiteral("collab"));
+        QCOMPARE(pl->collabMembers, QStringList({"Alice", "Bob"}));
+        QCOMPARE(pl->collabVersion, qint64(3));
+        QCOMPARE(pl->toMap().value("isCollab").toBool(), true);
+
+        // Réordonnancement via replacePlaylistTracksOrder
+        db.replacePlaylistTracksOrder(pid, {{s2.id, "Bob"}, {s1.id, "Alice"}});
+        const QList<Track> reordered = db.playlistTracks(pid);
+        QCOMPARE(reordered.size(), 2);
+        QCOMPARE(reordered[0].ytId, QStringLiteral("bbbbbbbbbbb"));
+        QCOMPARE(reordered[0].playlistAddedBy, QStringLiteral("Bob"));
+
+        // File d'opérations hors-ligne
+        db.enqueueCollabOp(pid, "op1", "{\"opId\":\"op1\",\"type\":\"add\"}");
+        db.enqueueCollabOp(pid, "op1", "{\"opId\":\"op1\",\"type\":\"add\"}"); // doublon ignoré
+        db.enqueueCollabOp(pid, "op2", "{\"opId\":\"op2\",\"type\":\"remove\"}");
+        QCOMPARE(db.pendingCollabOps(pid).size(), 2);
+        db.clearCollabOps(pid, {"op1"});
+        QCOMPARE(db.pendingCollabOps(pid).size(), 1);
+        QCOMPARE(db.pendingCollabOps(pid).first().opId, QStringLiteral("op2"));
+    }
+
+    void homeFeedLocalAndParsers()
+    {
+        const QByteArray dzTracksJson =
+            "{\"data\":[{\"title\":\"Birds\",\"duration\":210,"
+            "\"artist\":{\"name\":\"Billie Eilish\"},"
+            "\"album\":{\"title\":\"HIT ME\",\"cover_medium\":\"https://cdn.example/c.jpg\"}}]}";
+        const QList<Track> dzTracks = HomeFeedService::parseDeezerTracks(dzTracksJson);
+        QCOMPARE(dzTracks.size(), 1);
+        QCOMPARE(dzTracks[0].title, QStringLiteral("Birds"));
+        QCOMPARE(dzTracks[0].artist, QStringLiteral("Billie Eilish"));
+        QCOMPARE(dzTracks[0].thumbnail, QStringLiteral("https://cdn.example/c.jpg"));
+
+        const QByteArray dzAlbumsJson =
+            "{\"data\":[{\"id\":101,\"title\":\"Old Alb\",\"release_date\":\"2022-01-01\",\"record_type\":\"album\","
+            "\"artist\":{\"name\":\"A\"},\"cover_medium\":\"https://cdn.example/old.jpg\"},"
+            "{\"id\":202,\"title\":\"New Single\",\"release_date\":\"2026-11-15\",\"record_type\":\"single\","
+            "\"artist\":{\"name\":\"B\"},\"cover_medium\":\"https://cdn.example/new.jpg\"}]}";
+        const QVariantList dzAlbums = HomeFeedService::parseDeezerAlbums(dzAlbumsJson);
+        QCOMPARE(dzAlbums.size(), 2);
+        const QVariantMap latest = HomeFeedService::pickLatestRelease(dzAlbums);
+        QCOMPARE(latest.value("title").toString(), QStringLiteral("New Single"));
+        QCOMPARE(latest.value("kind").toString(), QStringLiteral("Single"));
+
+        const QByteArray appleJson =
+            "{\"feed\":{\"results\":[{\"name\":\"Top Alb\",\"artistName\":\"Star\","
+            "\"releaseDate\":\"2026-12-01\",\"artworkUrl100\":\"https://is1-ssl.mzstatic.com/image/100x100bb.jpg\"}]}}";
+        const QVariantList appleAlbums = HomeFeedService::parseAppleRssAlbums(appleJson);
+        QCOMPARE(appleAlbums.size(), 1);
+        QVERIFY(appleAlbums[0].toMap().value("cover").toString().contains("300x300bb"));
+
+        // Mix, albums, artistes favoris et file DJ (aucun doublon, artistes alternés, prêts en tête)
+        QList<Track> lib;
+        Track a1; a1.id = 1; a1.ytId = "11111111111"; a1.title = "S1"; a1.artist = "ArtA"; a1.album = "AlbX"; a1.state = "ready"; a1.styles = {"Pop"};
+        Track a2; a2.id = 2; a2.ytId = "22222222222"; a2.title = "S2"; a2.artist = "ArtA"; a2.album = "AlbX"; a2.state = "remote"; a2.styles = {"Pop"};
+        Track b1; b1.id = 3; b1.ytId = "33333333333"; b1.title = "S3"; b1.artist = "ArtB"; b1.album = "AlbY"; b1.state = "ready"; b1.styles = {"Pop"};
+        lib << a1 << a2 << b1;
+
+        const QVariantList mixes = HomeFeedService::buildLocalMixes(lib, nullptr);
+        QVERIFY(!mixes.isEmpty());
+        QCOMPARE(mixes.first().toMap().value("title").toString(), QStringLiteral("Mix Pop"));
+
+        const QVariantList albums = HomeFeedService::buildLocalAlbums(lib, nullptr);
+        QCOMPARE(albums.size(), 1);
+        QCOMPARE(albums.first().toMap().value("title").toString(), QStringLiteral("AlbX"));
+
+        const QVariantList favArts = HomeFeedService::buildFavoriteArtists({}, lib, nullptr);
+        QCOMPARE(favArts.size(), 2);
+        QCOMPARE(favArts.first().toMap().value("name").toString(), QStringLiteral("ArtA"));
+
+        const QList<Track> dj = HomeFeedService::buildDjQueue("mix", lib, lib, {}, {});
+        QCOMPARE(dj.size(), 3);
+        QCOMPARE(dj[0].state, QStringLiteral("ready"));
+        QCOMPARE(dj[1].state, QStringLiteral("ready"));
+        QVERIFY(dj[0].artist != dj[1].artist);
+        QCOMPARE(dj[2].state, QStringLiteral("remote"));
     }
 };
 

@@ -36,6 +36,7 @@ Item {
     readonly property var filterPills: [
         { key: "all",        label: "Toutes" },
         { key: "user",       label: "Playlists" },
+        { key: "collab",     label: "Collaboratives" },
         { key: "downloaded", label: "Téléchargées" },
         { key: "spotify",    label: "Spotify" },
         { key: "youtube",    label: "YouTube" }
@@ -54,6 +55,7 @@ Item {
             const ready = pl.readyCount || 0
 
             if (fk === "user" && kind === "cache") continue
+            if (fk === "collab" && kind !== "collab") continue
             if (fk === "downloaded" && !(ready > 0)) continue
             if (fk === "spotify" && kind !== "spotify") continue
             if (fk === "youtube" && kind !== "youtube") continue
@@ -89,9 +91,15 @@ Item {
         const kindLabel = kind === "spotify" ? "Spotify"
                         : kind === "youtube" ? "YouTube"
                         : kind === "local" ? "Appareil"
+                        : kind === "collab" ? "Collaborative"
                         : "Playlist"
         const count = pl.trackCount || 0
         const sizeText = pl.diskSizeText || "0 octet"
+        if (kind === "collab") {
+            const mc = (pl.collabMembers || []).length
+            const mText = mc > 0 ? (" • " + mc + (mc > 1 ? " pers." : " pers.")) : ""
+            return kindLabel + mText + " • " + count + (count > 1 ? " titres" : " titre")
+        }
         return kindLabel + " • " + count + (count > 1 ? " titres • " : " titre • ") + sizeText
     }
 
@@ -624,6 +632,14 @@ Item {
                                 Icon {
                                     visible: plRow.isCache
                                     iconName: "pin"
+                                    size: 12
+                                    color: MobileTheme.accent
+                                    Layout.alignment: Qt.AlignVCenter
+                                }
+
+                                Icon {
+                                    visible: (plRow.modelData.kind || "") === "collab"
+                                    iconName: "users"
                                     size: 12
                                     color: MobileTheme.accent
                                     Layout.alignment: Qt.AlignVCenter

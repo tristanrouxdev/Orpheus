@@ -116,8 +116,124 @@ ScrollView {
         ColumnLayout {
             spacing: 2
             Layout.fillWidth: true
-            Text { text: "Paramètres"; color: OTheme.text; font.pixelSize: 28; font.weight: Font.Bold }
+            Text { visible: !OTheme.mobile; text: "Paramètres"; color: OTheme.text; font.pixelSize: 28; font.weight: Font.Bold }
             Text { text: "Données : " + backend.dataDir; color: OTheme.muted; font.pixelSize: 13; elide: Text.ElideMiddle; Layout.fillWidth: true }
+        }
+
+        // ---------- Playlists collaboratives ----------
+        SectionTitle {
+            text: "Playlists collaboratives"
+            icon: "users"
+            help: "Partagez des playlists synchronisées à distance avec vos amis via un relais Cloudflare Workers gratuit (server/collab-worker)."
+        }
+
+        Card {
+            title: "Configuration du relais"
+            subtitle: "Sans compte requis pour vos amis : renseignez l'URL HTTPS de votre Worker Cloudflare (ou rejoignez directement un lien d'invitation qui la remplira automatiquement)."
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Text { text: "Votre pseudo (affiché sur vos ajouts)"; color: OTheme.text; font.pixelSize: 13; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                TextField {
+                    id: collabPseudoField
+                    Layout.fillWidth: true
+                    implicitHeight: 36
+                    text: backend.collab.displayName
+                    placeholderText: "Ex. Tristan"
+                    color: OTheme.text
+                    placeholderTextColor: OTheme.muted
+                    selectByMouse: true
+                    leftPadding: 12
+                    rightPadding: 12
+                    onEditingFinished: backend.collab.displayName = text
+                    background: Rectangle { radius: 8; color: OTheme.panel2; border.color: collabPseudoField.activeFocus ? OTheme.accent : OTheme.border }
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Text { text: "URL du relais Cloudflare Worker"; color: OTheme.text; font.pixelSize: 13; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                TextField {
+                    id: collabRelayField
+                    Layout.fillWidth: true
+                    implicitHeight: 36
+                    text: backend.collab.relayUrl
+                    placeholderText: "https://orpheus-collab.votre-compte.workers.dev"
+                    color: OTheme.text
+                    placeholderTextColor: OTheme.muted
+                    selectByMouse: true
+                    leftPadding: 12
+                    rightPadding: 12
+                    onEditingFinished: backend.collab.relayUrl = text
+                    background: Rectangle { radius: 8; color: OTheme.panel2; border.color: collabRelayField.activeFocus ? OTheme.accent : OTheme.border }
+                }
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                PillButton {
+                    text: "Tester la connexion"
+                    iconName: "sync"
+                    enabled: !backend.collab.busy
+                    onClicked: {
+                        backend.collab.relayUrl = collabRelayField.text
+                        backend.collab.testRelay()
+                    }
+                }
+                Spinner { visible: backend.collab.busy }
+            }
+
+            Text {
+                visible: backend.collab.relayStatus !== ""
+                text: backend.collab.relayStatus
+                color: backend.collab.relayStatus.indexOf("✓") >= 0 ? OTheme.ok : OTheme.err
+                font.pixelSize: 13
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+
+            Rectangle { Layout.fillWidth: true; Layout.topMargin: 4; implicitHeight: 1; color: OTheme.border }
+
+            Text {
+                text: "Rejoindre une playlist collaborative"
+                color: OTheme.text
+                font.pixelSize: 14
+                font.weight: Font.DemiBold
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            GridLayout {
+                columns: OTheme.mobile ? 1 : 2
+                Layout.fillWidth: true
+                columnSpacing: 10
+                rowSpacing: 8
+                TextField {
+                    id: settingsInviteField
+                    Layout.fillWidth: true
+                    implicitHeight: 36
+                    placeholderText: "Collez le lien d'invitation (https://…/join/… ou orpheus://collab…)"
+                    color: OTheme.text
+                    placeholderTextColor: OTheme.muted
+                    selectByMouse: true
+                    leftPadding: 12
+                    rightPadding: 12
+                    background: Rectangle { radius: 8; color: OTheme.panel2; border.color: settingsInviteField.activeFocus ? OTheme.accent : OTheme.border }
+                }
+                PillButton {
+                    Layout.fillWidth: OTheme.mobile
+                    text: "Rejoindre"
+                    primary: true
+                    enabled: settingsInviteField.text.trim() !== "" && !backend.collab.busy
+                    onClicked: {
+                        backend.collab.displayName = collabPseudoField.text
+                        backend.collab.joinByInvite(settingsInviteField.text)
+                        settingsInviteField.text = ""
+                    }
+                }
+            }
         }
 
         // ---------- Spotify ----------
@@ -482,7 +598,7 @@ ScrollView {
             GridLayout {
                 columns: OTheme.mobile ? 1 : 2
                 columnSpacing: 12
-                Text { text: "Téléchargements simultanés en arrière-plan"; color: OTheme.text; font.pixelSize: 14 }
+                Text { text: "Téléchargements simultanés en arrière-plan"; color: OTheme.text; font.pixelSize: 14; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                 Choice {
                     key: "parallel_downloads"
                     implicitWidth: 200
@@ -497,7 +613,7 @@ ScrollView {
             GridLayout {
                 columns: OTheme.mobile ? 1 : 2
                 columnSpacing: 12
-                Text { text: "Taille maximale du cache (Mo, 0 = illimité)"; color: OTheme.text; font.pixelSize: 14 }
+                Text { text: "Taille maximale du cache (Mo, 0 = illimité)"; color: OTheme.text; font.pixelSize: 14; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                 Field { key: "cache_max_mb"; placeholderText: "20480"; implicitWidth: 110; validator: IntValidator { bottom: 0 } }
             }
             Text {

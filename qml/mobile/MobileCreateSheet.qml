@@ -12,6 +12,7 @@ MobileBottomSheet {
     fillBottom: false
 
     signal createPlaylist()
+    signal openCollabCreate()
     signal openView(string view)
 
     component CreateOption: ItemDelegate {
@@ -88,6 +89,12 @@ MobileBottomSheet {
         heading: "Playlist"
         description: "Créez une playlist personnalisée"
         onClicked: { root.close(); root.createPlaylist() }
+    }
+    CreateOption {
+        iconName: "users"
+        heading: "Playlist collaborative"
+        description: "Créez une playlist avec vos proches."
+        onClicked: { root.close(); root.openCollabCreate() }
     }
     CreateOption {
         iconName: "jam"

@@ -170,6 +170,20 @@ void showSpotifyLogin()
     QJniObject::callStaticMethod<void>(kClass, "showSpotifyLogin", "(Landroid/content/Context;)V", ctx.object());
 }
 
+void shareText(const QString &title, const QString &text)
+{
+    const QJniObject ctx = QNativeInterface::QAndroidApplication::context();
+    QJniObject::callStaticMethod<void>(
+        kClass, "shareText",
+        "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V", ctx.object(),
+        QJniObject::fromString(title).object<jstring>(), QJniObject::fromString(text).object<jstring>());
+}
+
+QString consumePendingDeepLink()
+{
+    return QJniObject::callStaticObjectMethod(kClass, "consumePendingDeepLink", "()Ljava/lang/String;").toString();
+}
+
 void moveTaskToBack()
 {
     const QJniObject ctx = QNativeInterface::QAndroidApplication::context();

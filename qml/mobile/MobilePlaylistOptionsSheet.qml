@@ -11,10 +11,13 @@ MobileBottomSheet {
 
     readonly property bool isCache: (playlistObj.kind || "") === "cache"
     readonly property bool isLocal: (playlistObj.kind || "") === "local"
-    readonly property bool canSync: (playlistObj.kind === "youtube" || playlistObj.kind === "spotify")
-                                    && !(playlistObj.sourceRef || "").startsWith("pasted:")
+    readonly property bool isUser: (playlistObj.kind || "") === "user"
+    readonly property bool isCollab: (playlistObj.kind || "") === "collab"
+    readonly property bool canSync: ((playlistObj.kind === "youtube" || playlistObj.kind === "spotify")
+                                    && !(playlistObj.sourceRef || "").startsWith("pasted:")) || isCollab
 
     signal chooseFolder(var playlistId, string playlistName, string currentFolder)
+    signal openCollabManage(var pl)
 
     function openFor(pl, idx, total) {
         playlistObj = pl || ({})
@@ -123,6 +126,27 @@ MobileBottomSheet {
         accentIcon: true
         enabled: !backend.localScanning
         onClicked: { backend.scanLocalAudio(true); root.close() }
+    }
+    OptionRow {
+        visible: root.isCollab
+        iconName: "users"
+        label: "Inviter / Partager la collaboration"
+        accentIcon: true
+        onClicked: {
+            const pl = root.playlistObj
+            root.close()
+            root.openCollabManage(pl)
+        }
+    }
+    OptionRow {
+        visible: root.isUser
+        iconName: "users"
+        label: "Rendre collaborative"
+        onClicked: {
+            const id = root.playlistObj.id
+            root.close()
+            backend.collab.convertPlaylist(id)
+        }
     }
     OptionRow {
         visible: root.canSync

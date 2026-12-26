@@ -6,9 +6,11 @@
 #include <QVariantList>
 #include <memory>
 
+#include "CollabService.h"
 #include "Database.h"
 #include "Downloader.h"
 #include "GenreService.h"
+#include "HomeFeedService.h"
 #include "Importer.h"
 #include "JamController.h"
 #include "LocalScanner.h"
@@ -100,6 +102,13 @@ class Backend : public QObject {
     Q_PROPERTY(int lyricsIndex READ lyricsIndex NOTIFY positionChanged)
     // Statistiques (période choisie avec loadStats)
     Q_PROPERTY(TrackModel *statsTracks READ statsTracks CONSTANT)
+    // Flux d'accueil hybride & DJ Orpheus
+    Q_PROPERTY(HomeFeedService *homeFeed READ homeFeed CONSTANT)
+    Q_PROPERTY(TrackModel *collectionTracks READ collectionTracks CONSTANT)
+    Q_PROPERTY(QVariantMap currentCollection READ currentCollection NOTIFY collectionChanged)
+    Q_PROPERTY(bool collectionLoading READ collectionLoading NOTIFY collectionChanged)
+    // Playlists collaboratives (relais Cloudflare Workers + KV)
+    Q_PROPERTY(CollabService *collab READ collab CONSTANT)
     // Jam : écoute synchronisée sur le réseau local.
     Q_PROPERTY(JamController *jam READ jam CONSTANT)
     // Mises à jour (releases GitHub).
@@ -178,6 +187,11 @@ public:
     QString lyricsStatus() const { return m_lyrics->status(); }
     int lyricsIndex() const;
     TrackModel *statsTracks() { return &m_statsTracks; }
+    HomeFeedService *homeFeed() const { return m_homeFeed; }
+    TrackModel *collectionTracks() { return &m_collectionTracks; }
+    QVariantMap currentCollection() const { return m_currentCollection; }
+    bool collectionLoading() const { return m_collectionLoading; }
+    CollabService *collab() const { return m_collab; }
     JamController *jam() const { return m_jam; }
     UpdateChecker *updates() const { return m_updates; }
     QVariantMap stats() const { return m_stats; }
@@ -234,7 +248,7 @@ public:
     QString libraryPath() const { return m_paths.library; }
     Q_INVOKABLE void deletePlaylist(qint64 id);
     Q_INVOKABLE void downloadPlaylist(qint64 id);
-    Q_INVOKABLE void syncPlaylist(qint64 id) { m_importer->syncPlaylist(id); }
+    Q_INVOKABLE void syncPlaylist(qint64 id);
 
     // Imports et comptes
     Q_INVOKABLE void importUrl(const QString &url) { m_importer->importUrl(url); }
@@ -256,6 +270,14 @@ public:
     Q_INVOKABLE void spotifySessionLogout();
     Q_INVOKABLE void updateYtDlp();
     Q_INVOKABLE void scanLocalAudio(bool userInitiated = true);
+
+    // Accueil découverte, DJ Orpheus & collections (mix, radios, albums, artistes)
+    Q_INVOKABLE void openDiscoverCollection(const QString &kind, const QVariantMap &item);
+    Q_INVOKABLE void playCollection(bool shuffle = false, int startRow = 0);
+    Q_INVOKABLE void playLatestRelease();
+    Q_INVOKABLE void startDj(int vibeIndex = -1);
+    Q_INVOKABLE void saveCollectionAsPlaylist();
+    Q_INVOKABLE void handleDeepLink(const QString &uri);
 
     // Statistiques : days = 7, 30, 365… ou 0 pour tout l'historique.
     Q_INVOKABLE void loadStats(int days);
@@ -282,6 +304,8 @@ signals:
     void remoteChanged();
     void lyricsChanged();
     void statsChanged();
+    void collectionChanged();
+    void collabPlaylistOpened(qint64 playlistId);
     void stylesCatalogChanged();
     void stylesStatusChanged();
     void localScanChanged();
@@ -311,6 +335,7 @@ private:
     void markImported();
     void finishSpotifyConnect(const QString &error);
     void finishLocalScan(const QList<LocalScanner::ScannedTrack> &tracks, bool userInitiated);
+    void playTrackSequence(const QList<Track> &tracks, int startRow, bool shuffle);
     bool jamBlocks();  // action locale impossible pendant un Jam (avec message)
 
     Paths m_paths;
@@ -324,9 +349,14 @@ private:
     Importer *m_importer;
     LyricsService *m_lyrics;
     GenreService *m_genres = nullptr;
+    HomeFeedService *m_homeFeed = nullptr;
+    CollabService *m_collab = nullptr;
     JamController *m_jam = nullptr;
     UpdateChecker *m_updates = nullptr;
-    TrackModel m_search, m_local, m_playlistTracks, m_queue, m_recentTracks, m_statsTracks;
+    TrackModel m_search, m_local, m_playlistTracks, m_queue, m_recentTracks, m_statsTracks, m_collectionTracks;
+    QVariantMap m_currentCollection;
+    bool m_collectionLoading = false;
+    quint64 m_collectionSeq = 0;
     QColor m_coverAccentColor{QStringLiteral("#28303A")};
     QVariantList m_playlists, m_jobs, m_remoteYoutube, m_remoteSpotify;
     QVariantMap m_currentPlaylist;

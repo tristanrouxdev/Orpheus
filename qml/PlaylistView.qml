@@ -43,7 +43,8 @@ Item {
                 text: ({
                     "cache": "Morceaux écoutés, conservés en local — consultée avant toute recherche en ligne",
                     "youtube": "Importée depuis YouTube",
-                    "spotify": "Importée depuis Spotify"
+                    "spotify": "Importée depuis Spotify",
+                    "collab": "Playlist collaborative" + ((root.p.collabMembers || []).length > 0 ? " · " + root.p.collabMembers.join(", ") : "")
                 })[root.p.kind] || "Playlist locale"
                 color: OTheme.muted
                 font.pixelSize: 12
@@ -121,8 +122,13 @@ Item {
                 onClicked: backend.downloadPlaylist(root.p.id)
             }
             PillButton {
+                text: "Inviter"; iconName: "share"
+                visible: root.p.kind === "collab"
+                onClicked: backend.collab.copyInvite(root.p.id)
+            }
+            PillButton {
                 text: "Synchroniser"; iconName: "sync"
-                visible: (root.p.kind === "youtube" || root.p.kind === "spotify") && !(root.p.sourceRef || "").startsWith("pasted:")
+                visible: root.p.kind === "collab" || ((root.p.kind === "youtube" || root.p.kind === "spotify") && !(root.p.sourceRef || "").startsWith("pasted:"))
                 onClicked: backend.syncPlaylist(root.p.id)
             }
             PillButton {

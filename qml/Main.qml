@@ -383,6 +383,10 @@ ApplicationWindow {
     Connections {
         target: backend
         function onToast(message, error) { toasts.show(message, error) }
+        function onCollabPlaylistOpened(id) {
+            if (!OTheme.mobile && id > 0)
+                win.navigate("playlist", id)
+        }
         function onStylesCatalogChanged() {
             if (styleDialog.opened && styleDialog.trackId > 0)
                 styleDialog.syncFromBackend()

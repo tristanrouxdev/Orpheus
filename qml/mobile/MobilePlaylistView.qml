@@ -10,16 +10,18 @@ Item {
     signal back()
     signal openTrackMenu(string listName, int row, var info)
     signal openPlaylistOptions(var pl)
+    signal openCollabManage(var pl)
     signal requestFilterFocus()
 
     readonly property var p: backend.currentPlaylist
     readonly property bool isCache: (p.kind || "") === "cache"
     readonly property bool isLocal: (p.kind || "") === "local"
+    readonly property bool isCollab: (p.kind || "") === "collab"
     readonly property color headerColor: (p && p.accentColor)
         ? p.accentColor
         : (isCache ? MobileTheme.cacheHeaderTop : MobileTheme.defaultAccent)
-    readonly property bool canSync: (p.kind === "youtube" || p.kind === "spotify")
-                                    && !(p.sourceRef || "").startsWith("pasted:")
+    readonly property bool canSync: ((p.kind === "youtube" || p.kind === "spotify")
+                                    && !(p.sourceRef || "").startsWith("pasted:")) || isCollab
     readonly property bool isPlayingThis: backend.playingPlaylistId === p.id && backend.hasTrack
     readonly property bool filtering: backend.playlistFilter !== ""
     readonly property bool editable: !isCache && !isLocal && !filtering && backend.playlistSort === "order"
@@ -301,6 +303,31 @@ Item {
                         elide: Text.ElideRight
                         Layout.fillWidth: true
                     }
+
+                    RowLayout {
+                        visible: root.isCollab
+                        Layout.fillWidth: true
+                        Layout.topMargin: 2
+                        spacing: 6
+
+                        Icon {
+                            iconName: "users"
+                            size: 14
+                            color: MobileTheme.accent
+                            Layout.alignment: Qt.AlignVCenter
+                        }
+                        Text {
+                            readonly property var members: root.p.collabMembers || []
+                            text: members.length > 0
+                                  ? ("Collaborative · " + members.join(", "))
+                                  : "Playlist collaborative"
+                            color: MobileTheme.accent
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                    }
                 }
 
                 // 4. Barre d'actions : télécharger, synchro, options | aléatoire + lecture
@@ -326,6 +353,26 @@ Item {
                                 iconName: "download-circle"
                                 size: 26
                                 color: parent.parent.allReady ? MobileTheme.accent : MobileTheme.textSecondary
+                            }
+                        }
+                    }
+
+                    AbstractButton {
+                        visible: root.isCollab
+                        Layout.preferredWidth: 40
+                        Layout.preferredHeight: 40
+                        focusPolicy: Qt.NoFocus
+                        onClicked: root.openCollabManage(root.p)
+                        background: Rectangle {
+                            radius: 20
+                            color: parent.down ? "#22FFFFFF" : "transparent"
+                        }
+                        contentItem: Item {
+                            Icon {
+                                anchors.centerIn: parent
+                                iconName: "share"
+                                size: 21
+                                color: MobileTheme.accent
                             }
                         }
                     }

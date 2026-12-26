@@ -74,6 +74,14 @@ Item {
 
     // Bouton Retour Android : renvoie true si consommé.
     function handleBack() {
+        if (collabSheet.open) {
+            collabSheet.close()
+            return true
+        }
+        if (collectionSheet.open) {
+            collectionSheet.close()
+            return true
+        }
         if (trackSheet.open) {
             if (trackSheet.playlistPicker)
                 trackSheet.playlistPicker = false
@@ -141,6 +149,10 @@ Item {
             onOpenPlaylist: (id) => root.navigate("playlist", id)
             onOpenView: (v) => root.navigate(v, 0)
             onOpenTrackMenu: (list, row, info) => trackSheet.openFor(list, row, info, false)
+            onOpenDiscoverCollection: (kind, item) => {
+                backend.openDiscoverCollection(kind, item)
+                collectionSheet.show()
+            }
         }
 
         MobileSearchView {
@@ -174,6 +186,7 @@ Item {
             const idx = backend.playlists.findIndex(x => x.id === pl.id)
             playlistOptionsSheet.openFor(pl, idx, backend.playlists.length)
         }
+        onOpenCollabManage: (pl) => collabSheet.openManage(pl)
     }
 
     MobileSubViewWrapper {
@@ -458,6 +471,7 @@ Item {
         id: createSheet
         z: 14
         onCreatePlaylist: ApplicationWindow.window.askNewPlaylist("", -1)
+        onOpenCollabCreate: collabSheet.openCreate("new")
         onOpenView: (v) => root.navigate(v, 0)
     }
 
@@ -489,6 +503,27 @@ Item {
             sharedFolderDialog.title = "Dossier de « " + name + " »"
             sharedFolderDialog.currentFolder = backend.folderUrl(currentFolder)
             sharedFolderDialog.open()
+        }
+        onOpenCollabManage: (pl) => collabSheet.openManage(pl)
+    }
+
+    MobileCollectionSheet {
+        id: collectionSheet
+        z: 40
+        onOpenTrackMenu: (list, row, info) => trackSheet.openFor(list, row, info, false)
+    }
+
+    MobileCollabSheet {
+        id: collabSheet
+        z: 46
+        onOpenSettings: root.navigate("settings", 0)
+    }
+
+    Connections {
+        target: backend
+        function onCollabPlaylistOpened(id) {
+            if (id > 0)
+                root.navigate("playlist", id)
         }
     }
 

@@ -75,6 +75,42 @@ public class OrpheusAndroid {
     // Cookie « sp_dc » obtenu par showSpotifyLogin(). Enregistrée par setupAndroidMedia().
     public static native void nativeSpotifyCookie(String value);
 
+    // Lien profond orpheus://collab reçu par OrpheusActivity. Enregistrée par setupAndroidMedia().
+    public static native void nativeDeepLink(String uri);
+
+    private static volatile String pendingDeepLink = "";
+
+    public static void setPendingDeepLink(String uri) {
+        if (uri == null || uri.isEmpty())
+            return;
+        pendingDeepLink = uri;
+        try {
+            nativeDeepLink(uri);
+        } catch (UnsatisfiedLinkError e) {
+            // Conservé jusqu'à consumePendingDeepLink() après le démarrage Qt.
+        }
+    }
+
+    public static String consumePendingDeepLink() {
+        String value = pendingDeepLink;
+        pendingDeepLink = "";
+        return value != null ? value : "";
+    }
+
+    public static void shareText(final Context ctx, final String title, final String text) {
+        if (text == null || text.isEmpty())
+            return;
+        final Context app = appContext(ctx);
+        main.post(() -> {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("text/plain");
+            send.putExtra(Intent.EXTRA_TEXT, text);
+            Intent chooser = Intent.createChooser(send, title != null ? title : "Partager");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            app.startActivity(chooser);
+        });
+    }
+
     private static Context appContext(Context ctx) {
         Context app = ctx.getApplicationContext();
         return app != null ? app : ctx;

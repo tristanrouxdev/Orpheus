@@ -10,12 +10,12 @@ Rectangle {
 
     color: OTheme.panel
     radius: OTheme.radius
-    implicitHeight: column.implicitHeight + 36
+    implicitHeight: column.implicitHeight + (OTheme.mobile ? 28 : 36)
     Layout.fillWidth: true
 
     ColumnLayout {
         id: column
-        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 18 }
+        anchors { left: parent.left; right: parent.right; top: parent.top; margins: OTheme.mobile ? 14 : 18 }
         spacing: 10
         Text {
             visible: root.title !== ""
@@ -23,6 +23,8 @@ Rectangle {
             color: OTheme.text
             font.pixelSize: 16
             font.weight: Font.DemiBold
+            wrapMode: Text.WordWrap
+            Layout.fillWidth: true
         }
         Text {
             visible: root.subtitle !== ""

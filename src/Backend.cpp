@@ -22,7 +22,7 @@
 
 Backend::Backend(const Paths &paths, QObject *parent)
     : QObject(parent), m_paths(paths), m_search(&m_paths), m_local(&m_paths), m_playlistTracks(&m_paths), m_queue(&m_paths),
-      m_recentTracks(&m_paths), m_statsTracks(&m_paths)
+      m_recentTracks(&m_paths), m_statsTracks(&m_paths), m_collectionTracks(&m_paths)
 {
 }
 
@@ -68,6 +68,20 @@ bool Backend::init(QString *error)
     m_importer = new Importer(&m_db, m_yt, m_spotify, m_spotifyWeb, m_dl, m_resolver.get(), this);
     m_lyrics = new LyricsService(&m_db, this);
     m_genres = new GenreService(&m_db, this);
+    m_homeFeed = new HomeFeedService(&m_db, &m_paths, this);
+    m_collab = new CollabService(&m_db, this);
+    connect(m_collab, &CollabService::toast, this, &Backend::toast);
+    connect(m_collab, &CollabService::playlistSynced, this, [this](qint64 pid, bool changed) {
+        if (changed) {
+            refreshPlaylists();
+            if (m_currentPlaylistId == pid)
+                openPlaylist(pid);
+        }
+    });
+    connect(m_collab, &CollabService::playlistReady, this, [this](qint64 pid) {
+        refreshPlaylists();
+        emit collabPlaylistOpened(pid);
+    });
     m_jam = new JamController(&m_db, m_player, &m_paths, this);
     connect(m_jam, &JamController::toast, this, &Backend::toast);
     connect(m_jam, &JamController::queueChanged, this, &Backend::updateMarks);
@@ -110,7 +124,10 @@ bool Backend::init(QString *error)
             openPlaylist(playlistId);
     });
     connect(m_player, &Player::seeked, this, &Backend::seeked);
-    connect(m_player, &Player::playCounted, this, [this] { loadStats(m_statsDays); });
+    connect(m_player, &Player::playCounted, this, [this] {
+        loadStats(m_statsDays);
+        m_homeFeed->refreshLocal();
+    });
     connect(m_player, &Player::errorOccurred, this, [this](const QString &m) { emit toast(m, true); });
     connect(m_dl, &Downloader::statusChanged, this, &Backend::downloadsChanged);
     connect(m_dl, &Downloader::progress, this, &Backend::downloadsChanged);
@@ -133,7 +150,9 @@ bool Backend::init(QString *error)
     connect(m_genres, &GenreService::statusChanged, this, &Backend::stylesStatusChanged);
     connect(m_genres, &GenreService::trackStylesChanged, this, [this](qint64 id) {
         if (const auto t = m_db.track(id)) {
-            for (TrackModel *m : {&m_search, &m_local, &m_playlistTracks, &m_queue, &m_recentTracks, &m_statsTracks, m_jam->queue()})
+            for (TrackModel *m : {&m_search, &m_local, &m_playlistTracks, &m_queue, &m_recentTracks, &m_statsTracks,
+                                  &m_collectionTracks, m_homeFeed->recentsModel(), m_homeFeed->dailyRecsModel(),
+                                  m_homeFeed->favoritesModel(), m_homeFeed->hitsModel(), m_jam->queue()})
                 m->updateTrack(*t);
         }
         emit stylesCatalogChanged();
@@ -166,6 +185,7 @@ bool Backend::init(QString *error)
     refreshPlaylists();
     refreshRecent();
     refreshJobs();
+    m_homeFeed->refreshLocal();
     m_yt->selectNewest([this](QString v) {
         m_ytdlpVersion = v;
         emit accountsChanged();
@@ -195,6 +215,10 @@ bool Backend::init(QString *error)
         if (state != Qt::ApplicationActive)
             return;
         m_updates->retryPendingInstall();
+        if (m_collab)
+            m_collab->syncAll();
+        if (const QString deep = AndroidBridge::consumePendingDeepLink(); !deep.isEmpty())
+            handleDeepLink(deep);
         if (m_waitingAudioPerm) {
             const bool user = m_waitingAudioPermUser;
             m_waitingAudioPerm = false;
@@ -203,7 +227,13 @@ bool Backend::init(QString *error)
                 scanLocalAudio(user);
         }
     });
+    if (const QString pending = AndroidBridge::consumePendingDeepLink(); !pending.isEmpty())
+        QTimer::singleShot(300, this, [this, pending] { handleDeepLink(pending); });
 #endif
+    if (qEnvironmentVariableIsEmpty("ORPHEUS_SCREENSHOT")) {
+        QTimer::singleShot(1500, this, [this] { m_homeFeed->refreshOnline(false); });
+        QTimer::singleShot(3500, this, [this] { m_collab->syncAll(); });
+    }
     if (m_db.settingBool("local_auto_scan", true) && qEnvironmentVariableIsEmpty("ORPHEUS_SCREENSHOT"))
         QTimer::singleShot(2500, this, [this] { scanLocalAudio(false); });
     loadStats(m_statsDays);
@@ -340,6 +370,8 @@ void Backend::refreshPlaylists()
         }
     }
     updateMarks();
+    if (m_homeFeed)
+        m_homeFeed->refreshLocal();
     emit downloadsChanged();
 }
 
@@ -419,6 +451,16 @@ TrackModel *Backend::model(const QString &list)
         return &m_recentTracks;
     if (list == "stats")
         return &m_statsTracks;
+    if (list == "homeRecents")
+        return m_homeFeed->recentsModel();
+    if (list == "homeDailyRecs")
+        return m_homeFeed->dailyRecsModel();
+    if (list == "homeFavorites")
+        return m_homeFeed->favoritesModel();
+    if (list == "homeHits")
+        return m_homeFeed->hitsModel();
+    if (list == "collection")
+        return &m_collectionTracks;
     if (list == "jam")
         return m_jam->queue();
     return nullptr;
@@ -499,6 +541,10 @@ void Backend::play(const QString &list, int row)
         m_player->jump(row);
         return;
     }
+    if (list == "collection") {
+        playCollection(false, row);
+        return;
+    }
     if (list == "playlist") {
         // Toute la playlist est lue (tri et filtre de style respectés) : on part du morceau choisi.
         const QList<Track> all = orderedPlaylistTracks(m_currentPlaylistId);
@@ -566,9 +612,21 @@ void Backend::trackAction(const QString &list, int row, const QString &action, c
         });
     } else if (action == "addTo") {
         const qint64 pid = arg.toLongLong();
-        resolve(t, [this, pid](std::optional<Track> r, QString err) {
+        const auto targetPl = m_db.playlist(pid);
+        const bool isCollab = targetPl && targetPl->kind == QLatin1String("collab");
+        Track probe = t;
+        if (isCollab && t.isDeviceLocal()) {
+            // Un fichier local n'a pas d'id YouTube : on le résout avant de le partager.
+            probe.ytId.clear();
+            probe.id = 0;
+            emit toast(QStringLiteral("Recherche de la version partageable sur YouTube…"), false);
+        }
+        resolve(probe, [this, pid, isCollab](std::optional<Track> r, QString err) {
             if (!r) {
-                emit toast(err, true);
+                emit toast(isCollab && !err.isEmpty()
+                               ? QStringLiteral("Ce fichier local n'a pas été trouvé sur YouTube pour le partage collaboratif")
+                               : err,
+                           true);
                 return;
             }
             const auto p = m_db.playlist(pid);
@@ -579,12 +637,17 @@ void Backend::trackAction(const QString &list, int row, const QString &action, c
                 emit playlistsChanged();
                 return;
             }
-            m_db.addToPlaylist(pid, r->id);
+            const QString author = isCollab ? m_collab->displayName() : QString();
+            m_db.addToPlaylist(pid, r->id, author);
+            if (isCollab)
+                m_collab->recordLocalAdd(pid, *r);
             // Une playlist personnelle sert à garder les morceaux : on les télécharge.
             if (m_db.settingBool("auto_cache", true))
                 m_dl->enqueue(r->id);
             emit toast(QStringLiteral("Ajouté à « %1 »").arg(p ? p->name : QString()), false);
             refreshPlaylists();
+            if (m_currentPlaylistId == pid)
+                openPlaylist(pid);
         });
     } else if (action == "download") {
         resolve(t, [this](std::optional<Track> r, QString err) {
@@ -609,7 +672,10 @@ void Backend::trackAction(const QString &list, int row, const QString &action, c
         copyText(watchUrl(t.ytId));
         emit toast(QStringLiteral("Lien copié"), false);
     } else if (action == "removeFromPlaylist" && m_currentPlaylistId > 0) {
+        const auto cur = m_db.playlist(m_currentPlaylistId);
         m_db.removeFromPlaylist(m_currentPlaylistId, t.id);
+        if (cur && cur->kind == QLatin1String("collab") && !t.ytId.isEmpty())
+            m_collab->recordLocalRemove(m_currentPlaylistId, t.ytId);
         // Retirer du cache supprime le fichier, sauf s'il sert dans une playlist personnelle.
         if (m_currentPlaylistId == m_db.cachePlaylistId() && !m_db.isPinned(t.id))
             m_dl->removeFile(t.id);
@@ -625,7 +691,10 @@ void Backend::trackAction(const QString &list, int row, const QString &action, c
             m_player->moveItem(row, to);
         } else if (list == "playlist" && m_playlistFilter.isEmpty() && m_playlistStyleFilter.isEmpty()
                    && m_playlistSort == QLatin1String("order")) {
+            const auto cur = m_db.playlist(m_currentPlaylistId);
             m_db.moveInPlaylist(m_currentPlaylistId, t.id, to);
+            if (cur && cur->kind == QLatin1String("collab") && !t.ytId.isEmpty())
+                m_collab->recordLocalMove(m_currentPlaylistId, t.ytId, to);
             openPlaylist(m_currentPlaylistId);
         }
     }
@@ -847,7 +916,9 @@ void Backend::openPlaylist(qint64 id)
     Playlist pl = *p;
     enrichPlaylist(pl);
     m_currentPlaylist = pl.toMap();
-    if (p->kind == "user" && id != m_targetPlaylistId) {
+    if (m_collab)
+        m_collab->setActivePlaylist(p->kind == QLatin1String("collab") ? id : 0);
+    if ((p->kind == "user" || p->kind == "collab") && id != m_targetPlaylistId) {
         // Playlist personnelle ouverte : c'est elle qu'on complète.
         setTargetPlaylist(id);
         updateMarks();
@@ -909,7 +980,13 @@ void Backend::openPlaylist(qint64 id)
             return !std::all_of(words.cbegin(), words.cend(), [&hay](const QString &w) { return hay.contains(w); });
         });
     }
-    m_playlistTracks.setTracks(tracks);
+    QStringList extras;
+    if (p->kind == QLatin1String("collab")) {
+        extras.reserve(tracks.size());
+        for (const Track &t : std::as_const(tracks))
+            extras.append(t.playlistAddedBy.isEmpty() ? QString() : QStringLiteral("Ajouté par %1").arg(t.playlistAddedBy));
+    }
+    m_playlistTracks.setTracks(tracks, extras);
     emit currentPlaylistChanged();
 }
 
@@ -1052,8 +1129,21 @@ void Backend::renamePlaylist(qint64 id, const QString &name)
 {
     if (name.trimmed().isEmpty())
         return;
+    const auto pl = m_db.playlist(id);
     m_db.renamePlaylist(id, name.trimmed());
+    if (pl && pl->kind == QLatin1String("collab"))
+        m_collab->recordLocalRename(id, name.trimmed());
     refreshPlaylists();
+}
+
+void Backend::syncPlaylist(qint64 id)
+{
+    const auto pl = m_db.playlist(id);
+    if (pl && pl->kind == QLatin1String("collab")) {
+        m_collab->syncPlaylist(id, true);
+        return;
+    }
+    m_importer->syncPlaylist(id);
 }
 
 void Backend::movePlaylist(qint64 id, int index)
@@ -1517,4 +1607,185 @@ void Backend::finishLocalScan(const QList<LocalScanner::ScannedTrack> &tracks, b
     } else if (res.added > 0) {
         emit toast(QStringLiteral("%1 morceau(x) local(aux) détecté(s) dans Download & Music").arg(res.added), false);
     }
+}
+
+// ---------- Accueil découverte, DJ Orpheus & collections ----------
+
+void Backend::openDiscoverCollection(const QString &kind, const QVariantMap &item)
+{
+    const quint64 seq = ++m_collectionSeq;
+    m_currentCollection = item;
+    m_currentCollection["collectionKind"] = kind;
+    m_collectionTracks.setTracks({});
+    m_collectionLoading = true;
+    emit collectionChanged();
+
+    m_homeFeed->fetchCollectionTracks(kind, item, [this, seq](QList<Track> tracks, QString err) {
+        if (seq != m_collectionSeq)
+            return;
+        m_collectionLoading = false;
+        if (!err.isEmpty() && tracks.isEmpty())
+            emit toast(QStringLiteral("Chargement impossible : %1").arg(err), true);
+        m_collectionTracks.setTracks(tracks);
+        emit collectionChanged();
+    });
+}
+
+void Backend::playTrackSequence(const QList<Track> &tracks, int startRow, bool shuffleOn)
+{
+    if (tracks.isEmpty()) {
+        emit toast(QStringLiteral("Aucun morceau à lire"), true);
+        return;
+    }
+    QList<Track> ordered = tracks;
+    int start = qBound(0, startRow, int(ordered.size()) - 1);
+    if (shuffleOn && ordered.size() > 1) {
+        std::shuffle(ordered.begin(), ordered.end(), *QRandomGenerator::global());
+        start = 0;
+    }
+    // Réorganise à partir du morceau choisi.
+    QList<Track> queue;
+    for (int i = start; i < ordered.size(); ++i)
+        queue.append(ordered[i]);
+    for (int i = 0; i < start; ++i)
+        queue.append(ordered[i]);
+
+    const Track first = queue.takeFirst();
+    if (m_jam->active()) {
+        addToJam({first});
+        return;
+    }
+
+    auto startWithFirst = [this, queue](const Track &firstReady) {
+        QList<Track> initial{firstReady};
+        QList<Track> toResolve;
+        for (const Track &t : queue) {
+            if (!t.ytId.isEmpty()) {
+                const Track saved = t.id > 0 ? t : m_db.upsertTrack(t);
+                if (saved.id != firstReady.id)
+                    initial.append(saved);
+            } else if (toResolve.size() < 8) {
+                toResolve.append(t);
+            }
+        }
+        m_playingPlaylistId = 0;
+        m_player->playList(initial, 0, false, true);
+
+        // Résout et ajoute en file jusqu'à 8 titres externes suivants, un par un.
+        if (!toResolve.isEmpty()) {
+            auto nextStep = std::make_shared<std::function<void(int)>>();
+            std::weak_ptr<std::function<void(int)>> weak = nextStep;
+            *nextStep = [this, toResolve, weak](int idx) {
+                if (idx >= toResolve.size())
+                    return;
+                resolve(toResolve[idx], [this, idx, weak](std::optional<Track> r, QString) {
+                    if (r)
+                        m_player->enqueue(*r, false);
+                    if (auto fn = weak.lock())
+                        (*fn)(idx + 1);
+                });
+            };
+            (*nextStep)(0);
+        }
+    };
+
+    if (!first.ytId.isEmpty()) {
+        startWithFirst(first.id > 0 ? first : m_db.upsertTrack(first));
+    } else {
+        emit toast(QStringLiteral("Recherche de « %1 » sur YouTube…").arg(first.title), false);
+        resolve(first, [this, startWithFirst](std::optional<Track> r, QString err) {
+            if (!r) {
+                emit toast(err.isEmpty() ? QStringLiteral("Morceau introuvable") : err, true);
+                return;
+            }
+            startWithFirst(*r);
+        });
+    }
+}
+
+void Backend::playCollection(bool shuffleOn, int startRow)
+{
+    playTrackSequence(m_collectionTracks.tracks(), startRow, shuffleOn);
+}
+
+void Backend::playLatestRelease()
+{
+    const QVariantMap rel = m_homeFeed->latestRelease();
+    if (rel.isEmpty())
+        return;
+    const QString title = rel.value("title").toString();
+    m_homeFeed->fetchCollectionTracks(QStringLiteral("album"), rel, [this, title](QList<Track> tracks, QString err) {
+        if (tracks.isEmpty()) {
+            emit toast(err.isEmpty() ? QStringLiteral("Sortie indisponible") : err, true);
+            return;
+        }
+        emit toast(QStringLiteral("Lecture : %1").arg(title), false);
+        playTrackSequence(tracks, 0, false);
+    });
+}
+
+void Backend::startDj(int vibeIndex)
+{
+    const QList<Track> queue = m_homeFeed->buildDjQueueForVibe(vibeIndex);
+    if (queue.isEmpty()) {
+        emit toast(QStringLiteral("Ajoutez quelques morceaux ou écoutez de la musique pour lancer DJ Orpheus"), false);
+        return;
+    }
+    const QString vibeTitle = m_homeFeed->djState().value("vibeTitle").toString();
+    emit toast(QStringLiteral("DJ Orpheus — %1").arg(vibeTitle), false);
+    playTrackSequence(queue, 0, false);
+}
+
+void Backend::saveCollectionAsPlaylist()
+{
+    const QList<Track> tracks = m_collectionTracks.tracks();
+    const QString rawTitle = m_currentCollection.value("title").toString().trimmed();
+    const QString title = rawTitle.isEmpty() ? m_currentCollection.value("name").toString().trimmed() : rawTitle;
+    if (title.isEmpty() || tracks.isEmpty()) {
+        emit toast(QStringLiteral("Aucun morceau à enregistrer"), true);
+        return;
+    }
+    const qint64 pid = m_db.createPlaylist(title, QStringLiteral("user"));
+    setTargetPlaylist(pid);
+    QList<Track> toResolve;
+    int added = 0;
+    for (const Track &t : tracks) {
+        if (!t.ytId.isEmpty()) {
+            const Track saved = t.id > 0 ? t : m_db.upsertTrack(t);
+            m_db.addToPlaylist(pid, saved.id);
+            ++added;
+        } else {
+            toResolve.append(t);
+        }
+    }
+    refreshPlaylists();
+    emit collabPlaylistOpened(pid);
+    if (!toResolve.isEmpty()) {
+        emit toast(QStringLiteral("Playlist « %1 » créée (%2 ajoutés, %3 en recherche…)").arg(title).arg(added).arg(toResolve.size()), false);
+        auto step = std::make_shared<std::function<void(int)>>();
+        std::weak_ptr<std::function<void(int)>> weak = step;
+        *step = [this, pid, toResolve, weak](int idx) {
+            if (idx >= toResolve.size()) {
+                refreshPlaylists();
+                if (m_currentPlaylistId == pid)
+                    openPlaylist(pid);
+                return;
+            }
+            resolve(toResolve[idx], [this, pid, idx, weak](std::optional<Track> r, QString) {
+                if (r)
+                    m_db.addToPlaylist(pid, r->id);
+                if (auto fn = weak.lock())
+                    (*fn)(idx + 1);
+            });
+        };
+        (*step)(0);
+    } else {
+        emit toast(QStringLiteral("Playlist « %1 » créée (%2 titres)").arg(title).arg(added), false);
+    }
+}
+
+void Backend::handleDeepLink(const QString &uri)
+{
+    if (m_collab)
+        m_collab->handleDeepLink(uri);
 }

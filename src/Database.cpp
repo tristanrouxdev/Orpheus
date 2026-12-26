@@ -2,6 +2,8 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QSet>
 #include <QDebug>
 #include <QLocale>
@@ -38,7 +40,11 @@ QVariantMap Playlist::toMap() const
             {"folder", folder},
             {"cover", covers.isEmpty() ? QString() : covers.first()},
             {"covers", covers},
-            {"accentColor", accentColor.isEmpty() ? QStringLiteral("#28303A") : accentColor}};
+            {"accentColor", accentColor.isEmpty() ? QStringLiteral("#28303A") : accentColor},
+            {"isCollab", kind == QLatin1String("collab")},
+            {"collabMembers", collabMembers},
+            {"collabVersion", collabVersion},
+            {"collabId", collabId}};
 }
 
 QVariantMap ImportJob::toMap() const
@@ -137,6 +143,20 @@ const char *kSchema[] = {
     " status TEXT NOT NULL,"
     " raw_genres TEXT,"
     " fetched_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS collab_playlists ("
+    " playlist_id INTEGER PRIMARY KEY REFERENCES playlists(id) ON DELETE CASCADE,"
+    " relay_url TEXT NOT NULL,"
+    " collab_id TEXT NOT NULL,"
+    " edit_token TEXT NOT NULL,"
+    " version INTEGER NOT NULL DEFAULT 0,"
+    " members_json TEXT NOT NULL DEFAULT '[]',"
+    " last_synced INTEGER NOT NULL DEFAULT 0)",
+    "CREATE TABLE IF NOT EXISTS collab_pending_ops ("
+    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+    " playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,"
+    " op_id TEXT NOT NULL UNIQUE,"
+    " op_json TEXT NOT NULL,"
+    " created_at INTEGER NOT NULL)",
 };
 
 }  // namespace
@@ -177,6 +197,11 @@ bool Database::open(const QString &path, QString *error)
         exec(d, "ALTER TABLE playlists ADD COLUMN sort_order INTEGER");
     if (!columns.contains(QStringLiteral("folder")))
         exec(d, "ALTER TABLE playlists ADD COLUMN folder TEXT");
+    QSet<QString> ptColumns;
+    for (QSqlQuery c = exec(d, "PRAGMA table_info(playlist_tracks)"); c.next();)
+        ptColumns.insert(c.value(1).toString());
+    if (!ptColumns.contains(QStringLiteral("added_by")))
+        exec(d, "ALTER TABLE playlist_tracks ADD COLUMN added_by TEXT");
     {
         QList<qint64> unordered;
         for (QSqlQuery u = exec(d, "SELECT id FROM playlists WHERE sort_order IS NULL ORDER BY kind != 'cache', name COLLATE NOCASE"); u.next();)
@@ -532,6 +557,39 @@ QList<Track> Database::recentTracks(int limit) const
                        {limit});
 }
 
+QList<Track> Database::recentlyAddedTracks(int limit) const
+{
+    return queryTracks(QStringLiteral("SELECT %1 FROM tracks ORDER BY added_at DESC, id DESC LIMIT ?").arg(kTrackCols),
+                       {limit});
+}
+
+QList<Track> Database::allLibraryTracks(int limit) const
+{
+    QStringList cols;
+    for (const QString &c : QString(kTrackCols).split(", "))
+        cols << "t." + c;
+    QList<Track> out = queryTracks(
+        QStringLiteral("SELECT %1 FROM tracks t "
+                       "ORDER BY t.play_count DESC, COALESCE(t.last_played, t.added_at) DESC, t.id DESC LIMIT ?")
+            .arg(cols.join(", ")),
+        {limit});
+    if (!out.isEmpty()) {
+        QHash<qint64, QList<int>> byId;
+        for (int i = 0; i < out.size(); ++i)
+            byId[out[i].id].append(i);
+        QSqlQuery sq = exec(db(), "SELECT track_id, style FROM track_styles ORDER BY source DESC, style COLLATE NOCASE");
+        while (sq.next()) {
+            const qint64 tid = sq.value(0).toLongLong();
+            if (!byId.contains(tid))
+                continue;
+            const QString style = sq.value(1).toString();
+            for (int idx : byId.value(tid))
+                out[idx].styles.append(style);
+        }
+    }
+    return out;
+}
+
 QList<Track> Database::searchLocal(const QString &query, int limit) const
 {
     // Chaque mot doit apparaître dans le titre, l'artiste ou l'album (dans n'importe quel ordre).
@@ -586,9 +644,11 @@ QList<Playlist> Database::playlists() const
     QSqlQuery q = exec(db(),
                        "SELECT p.id, p.name, p.kind, p.source_ref, p.created_at, COUNT(t.id), "
                        " COALESCE(SUM(t.state = 'ready'), 0), COALESCE(SUM(t.duration), 0), "
-                       " COALESCE(SUM(CASE WHEN t.state = 'ready' THEN t.file_size END), 0), p.folder "
+                       " COALESCE(SUM(CASE WHEN t.state = 'ready' THEN t.file_size END), 0), p.folder, "
+                       " cp.relay_url, cp.collab_id, cp.version, cp.members_json "
                        "FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id "
                        "LEFT JOIN tracks t ON t.id = pt.track_id "
+                       "LEFT JOIN collab_playlists cp ON cp.playlist_id = p.id "
                        "GROUP BY p.id ORDER BY p.sort_order, p.name COLLATE NOCASE");
     QList<Playlist> out;
     while (q.next()) {
@@ -603,6 +663,18 @@ QList<Playlist> Database::playlists() const
         p.totalDuration = q.value(7).toDouble();
         p.diskSize = q.value(8).toLongLong();
         p.folder = q.value(9).toString();
+        p.collabRelay = q.value(10).toString();
+        p.collabId = q.value(11).toString();
+        p.collabVersion = q.value(12).toLongLong();
+        const QByteArray membersRaw = q.value(13).toString().toUtf8();
+        if (!membersRaw.isEmpty()) {
+            const QJsonArray arr = QJsonDocument::fromJson(membersRaw).array();
+            for (const QJsonValue &v : arr) {
+                const QString name = v.toString().trimmed();
+                if (!name.isEmpty())
+                    p.collabMembers.append(name);
+            }
+        }
         out.append(p);
     }
     return out;
@@ -693,7 +765,7 @@ QList<Track> Database::playlistTracks(qint64 id) const
         cols << "t." + c;
     const int extraColStart = int(cols.size());
     QSqlQuery q = exec(db(),
-                       QStringLiteral("SELECT %1, pt.added_at, pt.position FROM playlist_tracks pt "
+                       QStringLiteral("SELECT %1, pt.added_at, pt.position, COALESCE(pt.added_by, '') FROM playlist_tracks pt "
                                       "JOIN tracks t ON t.id = pt.track_id "
                                       "WHERE pt.playlist_id = ? ORDER BY pt.position")
                            .arg(cols.join(", ")),
@@ -704,6 +776,7 @@ QList<Track> Database::playlistTracks(qint64 id) const
         Track t = trackFromQuery(q);
         t.playlistAddedAt = q.value(extraColStart).toLongLong();
         t.playlistPosition = q.value(extraColStart + 1).toInt();
+        t.playlistAddedBy = q.value(extraColStart + 2).toString();
         byId[t.id].append(int(out.size()));
         out.append(t);
     }
@@ -723,14 +796,14 @@ QList<Track> Database::playlistTracks(qint64 id) const
     return out;
 }
 
-void Database::addToPlaylist(qint64 playlistId, qint64 trackId)
+void Database::addToPlaylist(qint64 playlistId, qint64 trackId, const QString &addedBy)
 {
     if (playlistId != m_cachePlaylist)  // « Cache local » n'a pas de dossier propre
         ++m_layoutVersion;
     exec(db(),
-         "INSERT OR IGNORE INTO playlist_tracks(playlist_id, track_id, position, added_at) "
-         "VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM playlist_tracks WHERE playlist_id = ?), ?)",
-         {playlistId, trackId, playlistId, nowSecs()});
+         "INSERT OR IGNORE INTO playlist_tracks(playlist_id, track_id, position, added_at, added_by) "
+         "VALUES (?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM playlist_tracks WHERE playlist_id = ?), ?, ?)",
+         {playlistId, trackId, playlistId, nowSecs(), nullable(addedBy.trimmed())});
 }
 
 QHash<qint64, bool> Database::playlistsContaining(qint64 trackId, const QString &matchKey) const
@@ -800,6 +873,142 @@ void Database::reorderPlaylistTracks(qint64 playlistId, const QList<qint64> &ord
     for (int i = 0; i < finalOrder.size(); ++i)
         exec(d, "UPDATE playlist_tracks SET position = ? WHERE playlist_id = ? AND track_id = ?",
              {i + 1, playlistId, finalOrder[i]});
+    d.commit();
+}
+
+void Database::setPlaylistKind(qint64 id, const QString &kind, const QString &sourceRef)
+{
+    exec(db(), "UPDATE playlists SET kind = ?, source_ref = ? WHERE id = ?", {kind, nullable(sourceRef), id});
+}
+
+void Database::replacePlaylistTracksOrder(qint64 playlistId, const QList<QPair<qint64, QString>> &tracksWithAuthor)
+{
+    if (playlistId <= 0 || playlistId == m_cachePlaylist)
+        return;
+    // Conserve la date d'ajout des morceaux déjà présents.
+    QHash<qint64, qint64> prevAdded;
+    for (QSqlQuery q = exec(db(), "SELECT track_id, added_at FROM playlist_tracks WHERE playlist_id = ?", {playlistId}); q.next();)
+        prevAdded.insert(q.value(0).toLongLong(), q.value(1).toLongLong());
+
+    const qint64 now = nowSecs();
+    QSqlDatabase d = db();
+    d.transaction();
+    exec(d, "DELETE FROM playlist_tracks WHERE playlist_id = ?", {playlistId});
+    QSet<qint64> seen;
+    int pos = 0;
+    for (const auto &[trackId, author] : tracksWithAuthor) {
+        if (trackId <= 0 || seen.contains(trackId))
+            continue;
+        seen.insert(trackId);
+        const qint64 addedAt = prevAdded.contains(trackId) ? prevAdded.value(trackId) : now;
+        exec(d,
+             "INSERT INTO playlist_tracks(playlist_id, track_id, position, added_at, added_by) "
+             "VALUES (?, ?, ?, ?, ?)",
+             {playlistId, trackId, ++pos, addedAt, nullable(author.trimmed())});
+    }
+    d.commit();
+    ++m_layoutVersion;
+}
+
+// ---------- Playlists collaboratives ----------
+
+void Database::upsertCollabMeta(const CollabMeta &m)
+{
+    if (m.playlistId <= 0 || m.collabId.isEmpty())
+        return;
+    QJsonArray arr;
+    for (const QString &name : m.members) {
+        const QString clean = name.trimmed();
+        if (!clean.isEmpty())
+            arr.append(clean);
+    }
+    const QString membersJson = QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+    exec(db(),
+         "INSERT INTO collab_playlists(playlist_id, relay_url, collab_id, edit_token, version, members_json, last_synced) "
+         "VALUES (?, ?, ?, ?, ?, ?, ?) "
+         "ON CONFLICT(playlist_id) DO UPDATE SET "
+         " relay_url = excluded.relay_url, collab_id = excluded.collab_id, edit_token = excluded.edit_token, "
+         " version = excluded.version, members_json = excluded.members_json, last_synced = excluded.last_synced",
+         {m.playlistId, m.relayUrl, m.collabId, m.editToken, m.version, membersJson, m.lastSynced});
+}
+
+std::optional<CollabMeta> Database::collabMeta(qint64 playlistId) const
+{
+    QSqlQuery q = exec(db(),
+                       "SELECT playlist_id, relay_url, collab_id, edit_token, version, members_json, last_synced "
+                       "FROM collab_playlists WHERE playlist_id = ?",
+                       {playlistId});
+    if (!q.next())
+        return std::nullopt;
+    CollabMeta m;
+    m.playlistId = q.value(0).toLongLong();
+    m.relayUrl = q.value(1).toString();
+    m.collabId = q.value(2).toString();
+    m.editToken = q.value(3).toString();
+    m.version = q.value(4).toLongLong();
+    const QJsonArray arr = QJsonDocument::fromJson(q.value(5).toString().toUtf8()).array();
+    for (const QJsonValue &v : arr) {
+        const QString name = v.toString().trimmed();
+        if (!name.isEmpty())
+            m.members.append(name);
+    }
+    m.lastSynced = q.value(6).toLongLong();
+    return m;
+}
+
+std::optional<qint64> Database::collabPlaylistByRemoteId(const QString &collabId) const
+{
+    if (collabId.isEmpty())
+        return std::nullopt;
+    QSqlQuery q = exec(db(), "SELECT playlist_id FROM collab_playlists WHERE collab_id = ? LIMIT 1", {collabId});
+    return q.next() ? std::optional(q.value(0).toLongLong()) : std::nullopt;
+}
+
+QList<qint64> Database::allCollabPlaylistIds() const
+{
+    QList<qint64> out;
+    QSqlQuery q = exec(db(), "SELECT playlist_id FROM collab_playlists ORDER BY playlist_id");
+    while (q.next())
+        out.append(q.value(0).toLongLong());
+    return out;
+}
+
+void Database::enqueueCollabOp(qint64 playlistId, const QString &opId, const QString &opJson)
+{
+    if (playlistId <= 0 || opId.isEmpty() || opJson.isEmpty())
+        return;
+    exec(db(),
+         "INSERT OR IGNORE INTO collab_pending_ops(playlist_id, op_id, op_json, created_at) VALUES (?, ?, ?, ?)",
+         {playlistId, opId, opJson, nowSecs()});
+}
+
+QList<CollabPendingOp> Database::pendingCollabOps(qint64 playlistId) const
+{
+    QList<CollabPendingOp> out;
+    QSqlQuery q = exec(db(),
+                       "SELECT id, playlist_id, op_id, op_json, created_at FROM collab_pending_ops "
+                       "WHERE playlist_id = ? ORDER BY id ASC",
+                       {playlistId});
+    while (q.next()) {
+        CollabPendingOp op;
+        op.id = q.value(0).toLongLong();
+        op.playlistId = q.value(1).toLongLong();
+        op.opId = q.value(2).toString();
+        op.opJson = q.value(3).toString();
+        op.createdAt = q.value(4).toLongLong();
+        out.append(op);
+    }
+    return out;
+}
+
+void Database::clearCollabOps(qint64 playlistId, const QStringList &opIds)
+{
+    if (playlistId <= 0 || opIds.isEmpty())
+        return;
+    QSqlDatabase d = db();
+    d.transaction();
+    for (const QString &opId : opIds)
+        exec(d, "DELETE FROM collab_pending_ops WHERE playlist_id = ? AND op_id = ?", {playlistId, opId});
     d.commit();
 }
 

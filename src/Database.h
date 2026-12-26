@@ -13,7 +13,7 @@
 struct Playlist {
     qint64 id = 0;
     QString name;
-    QString kind;  // cache | user | youtube | spotify
+    QString kind;  // cache | user | youtube | spotify | local | collab
     QString sourceRef;
     qint64 createdAt = 0;
     int trackCount = 0;
@@ -23,7 +23,29 @@ struct Playlist {
     QString folder;       // dossier choisi pour ses fichiers ("" = bibliothèque d'Orpheus)
     QStringList covers;   // jusqu'à 4 URLs de pochettes (mosaïque 2x2 sur mobile)
     QString accentColor;  // couleur dominante sombre (#RRGGBB)
+    QStringList collabMembers;
+    qint64 collabVersion = 0;
+    QString collabRelay;
+    QString collabId;
     QVariantMap toMap() const;
+};
+
+struct CollabMeta {
+    qint64 playlistId = 0;
+    QString relayUrl;
+    QString collabId;
+    QString editToken;
+    qint64 version = 0;
+    QStringList members;
+    qint64 lastSynced = 0;
+};
+
+struct CollabPendingOp {
+    qint64 id = 0;
+    qint64 playlistId = 0;
+    QString opId;
+    QString opJson;
+    qint64 createdAt = 0;
 };
 
 struct ImportJob {
@@ -100,6 +122,8 @@ public:
     void markStarted(qint64 id);
     QList<Track> tracksInState(const QString &state) const;
     QList<Track> recentTracks(int limit = 20) const;
+    QList<Track> recentlyAddedTracks(int limit = 20) const;
+    QList<Track> allLibraryTracks(int limit = 500) const;
     QList<Track> searchLocal(const QString &q, int limit) const;
 
     // Écoutes (comptées au-delà de 50 % du morceau réellement écouté)
@@ -139,13 +163,24 @@ public:
     QList<qint64> tracksToPlace(const QString &libraryDir) const;
     bool deletePlaylist(qint64 id);
     QList<Track> playlistTracks(qint64 id) const;
-    void addToPlaylist(qint64 playlistId, qint64 trackId);
+    void addToPlaylist(qint64 playlistId, qint64 trackId, const QString &addedBy = {});
     // Playlists contenant déjà ce morceau (true) ou une autre version du même titre (false).
     QHash<qint64, bool> playlistsContaining(qint64 trackId, const QString &matchKey) const;
     void removeFromPlaylist(qint64 playlistId, qint64 trackId);
     void moveInPlaylist(qint64 playlistId, qint64 trackId, int newIndex);
     // Réordonne les morceaux d'une playlist selon orderedTrackIds (les éventuels autres suivent).
     void reorderPlaylistTracks(qint64 playlistId, const QList<qint64> &orderedTrackIds);
+    void setPlaylistKind(qint64 id, const QString &kind, const QString &sourceRef = {});
+    void replacePlaylistTracksOrder(qint64 playlistId, const QList<QPair<qint64, QString>> &tracksWithAuthor);
+
+    // Playlists collaboratives (métadonnées relais & file d'opérations hors ligne)
+    void upsertCollabMeta(const CollabMeta &m);
+    std::optional<CollabMeta> collabMeta(qint64 playlistId) const;
+    std::optional<qint64> collabPlaylistByRemoteId(const QString &collabId) const;
+    QList<qint64> allCollabPlaylistIds() const;
+    void enqueueCollabOp(qint64 playlistId, const QString &opId, const QString &opJson);
+    QList<CollabPendingOp> pendingCollabOps(qint64 playlistId) const;
+    void clearCollabOps(qint64 playlistId, const QStringList &opIds);
 
     // Styles / genres des morceaux
     QStringList trackStyles(qint64 trackId) const;

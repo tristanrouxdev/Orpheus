@@ -27,6 +27,7 @@ struct Track {
     qint64 addedAt = 0;
     qint64 playlistAddedAt = 0;
     int playlistPosition = 0;
+    QString playlistAddedBy;
     QStringList styles;
 
     // Fichier local réellement présent sur le disque ?

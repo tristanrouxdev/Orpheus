@@ -12,7 +12,7 @@ MobileBottomSheet {
     property bool playlistPicker: false
     property var marks: ({})
 
-    readonly property var userPlaylists: backend.playlists.filter(p => p.kind !== "cache")
+    readonly property var userPlaylists: backend.playlists.filter(p => p.kind !== "cache" && p.kind !== "local")
     readonly property bool inQueue: listName === "queue" || listName === "jam"
     readonly property string trackState: trackInfo.trackState || ""
     readonly property int trackIdNum: Number(trackInfo.trackId || 0)
