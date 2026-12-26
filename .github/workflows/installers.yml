@@ -413,7 +413,7 @@ jobs:
           # Laisse PackageManager terminer les diffusions post-installation pour éviter qu'Android 15 ne relance QtActivity au démarrage.
           sleep 3
           adb logcat -c
-          adb shell am start -W -n $pkg/org.qtproject.qt.android.bindings.QtActivity
+          adb shell am start -W -n $pkg/io.github.killex8569.orpheus.OrpheusActivity
           # yt-dlp détecté au démarrage, puis de nouveau après sa mise à jour (ou un échec).
           for i in $(seq 1 48); do
             sleep 5
