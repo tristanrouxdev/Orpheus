@@ -143,6 +143,27 @@ void scanLocalAudio(QObject *receiver, const QString &coversDir, std::function<v
     });
 }
 
+QString updatesCacheDir()
+{
+    return callString("updatesCacheDir");
+}
+
+bool canInstallPackages()
+{
+    const QJniObject ctx = QNativeInterface::QAndroidApplication::context();
+    return QJniObject::callStaticMethod<jboolean>(kClass, "canInstallPackages", "(Landroid/content/Context;)Z", ctx.object());
+}
+
+QString installApk(const QString &apkPath)
+{
+    const QJniObject ctx = QNativeInterface::QAndroidApplication::context();
+    return QJniObject::callStaticObjectMethod(
+               kClass, "installApk",
+               "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;", ctx.object(),
+               QJniObject::fromString(apkPath).object<jstring>())
+        .toString();
+}
+
 void showSpotifyLogin()
 {
     const QJniObject ctx = QNativeInterface::QAndroidApplication::context();

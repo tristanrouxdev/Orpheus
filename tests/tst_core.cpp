@@ -1025,6 +1025,41 @@ private slots:
         QVERIFY(QFileInfo::exists(f1));
         QVERIFY(QFileInfo::exists(f3));
     }
+
+    void updateCheckerBuildComparisonAndManifest()
+    {
+        QVERIFY(UpdateChecker::isRemoteNewer("1.3.8", "abc1234", 100, "1.3.7", "def5678", 200));
+        QVERIFY(!UpdateChecker::isRemoteNewer("1.3.6", "abc1234", 300, "1.3.7", "def5678", 200));
+        QVERIFY(!UpdateChecker::isRemoteNewer("1.3.7", "abc1234", 300, "1.3.7", "ABC1234", 200));
+        QVERIFY(UpdateChecker::isRemoteNewer("1.3.7", "bbb2222", 250, "1.3.7", "aaa1111", 200));
+        QVERIFY(!UpdateChecker::isRemoteNewer("1.3.7", "bbb2222", 150, "1.3.7", "aaa1111", 200));
+        QVERIFY(UpdateChecker::isRemoteNewer("1.3.7", "bbb2222", 0, "1.3.7", "", 0));
+
+        const QByteArray validJson =
+            "{"
+            "\"version\":\"1.3.7\","
+            "\"commit\":\"5991e5c\","
+            "\"buildTime\":1798290000,"
+            "\"publishedAt\":\"2026-12-26T14:00:00Z\","
+            "\"apkUrl\":\"https://github.com/tristanrouxdev/Orpheus/releases/download/latest-master/Orpheus-android-arm64.apk\","
+            "\"releaseUrl\":\"https://github.com/tristanrouxdev/Orpheus/releases/tag/latest-master\","
+            "\"notes\":\"- feat: auto-detect local audio\""
+            "}";
+        const auto m = UpdateChecker::parseManifestJson(validJson);
+        QVERIFY(m.valid);
+        QCOMPARE(m.version, QStringLiteral("1.3.7"));
+        QCOMPARE(m.commit, QStringLiteral("5991e5c"));
+        QCOMPARE(m.buildTime, qint64(1798290000));
+        QVERIFY(m.apkUrl.startsWith(QLatin1String("https://github.com/")));
+        QVERIFY(m.publishedAt.isValid());
+        QCOMPARE(m.notes, QStringLiteral("- feat: auto-detect local audio"));
+
+        // URL non-GitHub : doit être rejetée.
+        const QByteArray unsafeJson =
+            "{\"version\":\"1.3.8\",\"apkUrl\":\"https://evil.example/Orpheus.apk\"}";
+        QVERIFY(!UpdateChecker::parseManifestJson(unsafeJson).valid);
+        QVERIFY(!UpdateChecker::parseManifestJson("not json").valid);
+    }
 };
 
 QTEST_GUILESS_MAIN(CoreTest)

@@ -20,7 +20,9 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Size;
+import androidx.core.content.FileProvider;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.WebView;
@@ -451,6 +453,42 @@ public class OrpheusAndroid {
             return "[]";
         }
         return result.toString();
+    }
+
+    // ---------- Mise à jour intégrée (APK signé) ----------
+
+    public static String updatesCacheDir(Context ctx) {
+        File dir = new File(appContext(ctx).getCacheDir(), "updates");
+        dir.mkdirs();
+        return dir.getAbsolutePath();
+    }
+
+    public static boolean canInstallPackages(Context ctx) {
+        return Build.VERSION.SDK_INT < 26 || appContext(ctx).getPackageManager().canRequestPackageInstalls();
+    }
+
+    public static String installApk(Context ctx, String apkPath) {
+        try {
+            final Context app = appContext(ctx);
+            File f = new File(apkPath);
+            if (!f.isFile() || f.length() < 1000000L)
+                return "error:fichier APK invalide";
+            if (Build.VERSION.SDK_INT >= 26 && !app.getPackageManager().canRequestPackageInstalls()) {
+                final Intent perm = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                               Uri.parse("package:" + app.getPackageName()));
+                perm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                main.post(() -> app.startActivity(perm));
+                return "permission:Autorisez l'installation depuis Orpheus dans les paramètres puis revenez";
+            }
+            final Uri uri = FileProvider.getUriForFile(app, app.getPackageName() + ".updates", f);
+            final Intent install = new Intent(Intent.ACTION_VIEW);
+            install.setDataAndType(uri, "application/vnd.android.package-archive");
+            install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            main.post(() -> app.startActivity(install));
+            return "ok";
+        } catch (Throwable e) {
+            return "error:" + String.valueOf(e.getMessage());
+        }
     }
 
     // ---------- Connexion Spotify ----------

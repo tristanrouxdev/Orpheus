@@ -72,6 +72,14 @@ bool Backend::init(QString *error)
     connect(m_jam, &JamController::toast, this, &Backend::toast);
     connect(m_jam, &JamController::queueChanged, this, &Backend::updateMarks);
     m_updates = new UpdateChecker(this);
+#ifdef Q_OS_ANDROID
+    m_updates->setChannel(m_db.setting("update_channel", QStringLiteral("master")));
+#else
+    m_updates->setChannel(m_db.setting("update_channel", QStringLiteral("stable")));
+#endif
+    connect(m_updates, &UpdateChecker::channelChanged, this, [this](const QString &ch) {
+        m_db.setSetting("update_channel", ch);
+    });
     connect(m_updates, &UpdateChecker::updateFound, this, [this](const QString &v) {
         emit toast(QStringLiteral("Mise à jour disponible : Orpheus %1 (onglet Mises à jour)").arg(v), false);
     });
@@ -184,7 +192,10 @@ bool Backend::init(QString *error)
         QTimer::singleShot(4000, m_updates, &UpdateChecker::check);
 #ifdef Q_OS_ANDROID
     connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
-        if (state == Qt::ApplicationActive && m_waitingAudioPerm) {
+        if (state != Qt::ApplicationActive)
+            return;
+        m_updates->retryPendingInstall();
+        if (m_waitingAudioPerm) {
             const bool user = m_waitingAudioPermUser;
             m_waitingAudioPerm = false;
             emit localScanChanged();

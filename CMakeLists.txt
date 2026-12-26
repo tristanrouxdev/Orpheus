@@ -69,7 +69,29 @@ endif()
 target_include_directories(orpheus_core PUBLIC src)
 # Mises à jour : version locale (celle du projet) comparée à la dernière release GitHub.
 set(ORPHEUS_REPO "tristanrouxdev/Orpheus" CACHE STRING "Dépôt GitHub dont les releases sont suivies")
-target_compile_definitions(orpheus_core PRIVATE ORPHEUS_VERSION="${PROJECT_VERSION}" ORPHEUS_REPO="${ORPHEUS_REPO}")
+if(DEFINED ENV{GITHUB_SHA} AND NOT "$ENV{GITHUB_SHA}" STREQUAL "")
+    string(SUBSTRING "$ENV{GITHUB_SHA}" 0 7 ORPHEUS_GIT_SHA)
+else()
+    execute_process(COMMAND git rev-parse --short=7 HEAD
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        OUTPUT_VARIABLE ORPHEUS_GIT_SHA
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+endif()
+if(DEFINED ENV{ORPHEUS_BUILD_TIME} AND NOT "$ENV{ORPHEUS_BUILD_TIME}" STREQUAL "")
+    set(ORPHEUS_BUILD_TIME "$ENV{ORPHEUS_BUILD_TIME}")
+else()
+    string(TIMESTAMP ORPHEUS_BUILD_TIME "%s" UTC)
+endif()
+set(ORPHEUS_BUILD_NUMBER 0)
+if(DEFINED ENV{GITHUB_RUN_NUMBER} AND "$ENV{GITHUB_RUN_NUMBER}" MATCHES "^[0-9]+$")
+    math(EXPR ORPHEUS_BUILD_NUMBER "$ENV{GITHUB_RUN_NUMBER} % 1000")
+endif()
+target_compile_definitions(orpheus_core PRIVATE
+    ORPHEUS_VERSION="${PROJECT_VERSION}"
+    ORPHEUS_REPO="${ORPHEUS_REPO}"
+    ORPHEUS_GIT_SHA="${ORPHEUS_GIT_SHA}"
+    ORPHEUS_BUILD_TIME=${ORPHEUS_BUILD_TIME}LL)
 # Version empaquetée (ex. « rpm ») : la mise à jour passe par le nouveau paquet de la release.
 set(ORPHEUS_PACKAGE "" CACHE STRING "Format de paquet (rpm…) ; vide pour une compilation depuis les sources")
 if(ORPHEUS_PACKAGE)
@@ -93,7 +115,7 @@ if(ANDROID)
     target_sources(orpheus PRIVATE src/AudioEngineQt.cpp src/AndroidMedia.cpp)
     target_link_libraries(orpheus PRIVATE Qt6::Multimedia Qt6::Svg)
     # Manifeste, build.gradle (youtubedl-android), code Java et icônes : dossier android/.
-    math(EXPR ORPHEUS_VERSION_CODE "${PROJECT_VERSION_MAJOR} * 10000 + ${PROJECT_VERSION_MINOR} * 100 + ${PROJECT_VERSION_PATCH}")
+    math(EXPR ORPHEUS_VERSION_CODE "(${PROJECT_VERSION_MAJOR} * 10000 + ${PROJECT_VERSION_MINOR} * 100 + ${PROJECT_VERSION_PATCH}) * 1000 + ${ORPHEUS_BUILD_NUMBER}")
     set_target_properties(orpheus PROPERTIES
         QT_ANDROID_PACKAGE_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/android
         QT_ANDROID_VERSION_NAME ${PROJECT_VERSION}

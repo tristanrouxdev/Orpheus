@@ -22,6 +22,8 @@
     <!-- Détection automatique des fichiers audio locaux (Download, Music) -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <!-- Mise à jour intégrée depuis les releases GitHub signées -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <supports-screens
         android:anyDensity="true"
         android:largeScreens="true"
@@ -87,6 +89,16 @@
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/qtprovider_paths"/>
+        </provider>
+
+        <provider
+            android:name="io.github.killex8569.orpheus.UpdateFileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_paths" />
         </provider>
     </application>
 </manifest>

@@ -215,6 +215,7 @@ Item {
 
     // ---------- Couche 3 : Mini-lecteur flottant ----------
     MobileMiniPlayer {
+        id: miniPlayer
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.leftMargin: 8
@@ -226,6 +227,148 @@ Item {
         onOpenPlayer: { createSheet.close(); profileSheet.close(); nowPlayingSheet.show() }
         onOpenJam: root.navigate("jam", 0)
         onOpenTrackActions: root.openCurrentTrackActions()
+    }
+
+    // ---------- Couche 3b : Bandeau de mise à jour disponible ----------
+    Rectangle {
+        id: updateBanner
+        visible: (backend.updates.updateAvailable || backend.updates.downloading)
+                 && !backend.updates.bannerDismissed
+                 && !root.createOpen
+                 && root.subView !== "updates"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: 8
+        anchors.rightMargin: 8
+        anchors.bottom: miniPlayer.visible ? miniPlayer.top : navBar.top
+        anchors.bottomMargin: 8
+        height: bannerRow.implicitHeight + 16
+        radius: 12
+        color: "#18271E"
+        border.color: "#331ED760"
+        border.width: 1
+        z: 13
+
+        RowLayout {
+            id: bannerRow
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: 12
+            anchors.rightMargin: 8
+            spacing: 10
+
+            Icon {
+                iconName: "update"
+                size: 20
+                color: MobileTheme.accent
+                Layout.alignment: Qt.AlignVCenter
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 3
+
+                MouseArea {
+                    Layout.fillWidth: true
+                    implicitHeight: bannerTextCol.implicitHeight
+                    onClicked: root.navigate("updates", 0)
+
+                    ColumnLayout {
+                        id: bannerTextCol
+                        width: parent.width
+                        spacing: 1
+
+                        Text {
+                            text: backend.updates.downloading
+                                  ? "Mise à jour en cours"
+                                  : ("Mise à jour disponible · " + backend.updates.latestVersion
+                                     + (backend.updates.latestCommit !== "" ? " (" + backend.updates.latestCommit + ")" : ""))
+                            color: MobileTheme.text
+                            font.pixelSize: 13
+                            font.weight: Font.Bold
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                        Text {
+                            text: backend.updates.downloading
+                                  ? backend.updates.downloadStatus
+                                  : "Appuyez pour télécharger et installer"
+                            color: MobileTheme.textSecondary
+                            font.pixelSize: 11
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                    }
+                }
+
+                Rectangle {
+                    visible: backend.updates.downloading
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 4
+                    radius: 2
+                    color: "#2A3F32"
+
+                    Rectangle {
+                        width: Math.max(0, Math.min(parent.width, parent.width * backend.updates.downloadProgress))
+                        height: parent.height
+                        radius: 2
+                        color: MobileTheme.accent
+                    }
+                }
+            }
+
+            AbstractButton {
+                id: bannerActionBtn
+                Layout.preferredHeight: 32
+                implicitWidth: bannerActionLabel.implicitWidth + 24
+                focusPolicy: Qt.NoFocus
+                onClicked: {
+                    if (backend.updates.downloading)
+                        backend.updates.cancelDownload()
+                    else if (backend.updates.canSelfUpdate)
+                        backend.updates.downloadAndInstall()
+                    else
+                        root.navigate("updates", 0)
+                }
+                background: Rectangle {
+                    radius: 16
+                    color: backend.updates.downloading
+                           ? (bannerActionBtn.down ? "#33FFFFFF" : "#22FFFFFF")
+                           : (bannerActionBtn.down ? MobileTheme.accentPressed : MobileTheme.accent)
+                }
+                contentItem: Text {
+                    id: bannerActionLabel
+                    text: backend.updates.downloading ? "Annuler" : "Mettre à jour"
+                    color: backend.updates.downloading ? MobileTheme.text : MobileTheme.accentText
+                    font.pixelSize: 12
+                    font.weight: Font.Bold
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+
+            AbstractButton {
+                id: bannerCloseBtn
+                visible: !backend.updates.downloading
+                Layout.preferredWidth: 30
+                Layout.preferredHeight: 30
+                focusPolicy: Qt.NoFocus
+                onClicked: backend.updates.dismissBanner()
+                background: Rectangle {
+                    radius: 15
+                    color: bannerCloseBtn.down ? "#22FFFFFF" : "transparent"
+                }
+                contentItem: Item {
+                    Icon {
+                        anchors.centerIn: parent
+                        iconName: "close"
+                        size: 16
+                        color: MobileTheme.textSecondary
+                    }
+                }
+            }
+        }
     }
 
     // ---------- Couche 4 : Barre de navigation basse (4 onglets Spotify) ----------

@@ -311,8 +311,14 @@ jobs:
           echo "BUILD_TOOLS=$ANDROID_HOME/build-tools/35.0.0" >> "$GITHUB_ENV"
 
       - name: Compilation (APK)
+        env:
+          V: ${{ steps.version.outputs.version }}
         run: |
-          "$RUNNER_TEMP/Qt/$QT_VERSION/android_arm64_v8a/bin/qt-cmake" -S . -B build-android -G Ninja -Wno-dev \
+          BUILD_TIME="$(date -u +%s)"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          echo "BUILD_TIME=$BUILD_TIME" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=$SHORT_SHA" >> "$GITHUB_ENV"
+          ORPHEUS_BUILD_TIME="$BUILD_TIME" "$RUNNER_TEMP/Qt/$QT_VERSION/android_arm64_v8a/bin/qt-cmake" -S . -B build-android -G Ninja -Wno-dev \
             -DCMAKE_BUILD_TYPE=Release \
             -DQT_HOST_PATH="$RUNNER_TEMP/Qt/$QT_VERSION/gcc_64" \
             -DANDROID_SDK_ROOT="$ANDROID_HOME" \
@@ -346,12 +352,37 @@ jobs:
           "$BUILD_TOOLS/apksigner" verify --print-certs "dist/Orpheus-$V-android-arm64.apk" | head -3
           # Python, yt-dlp, QuickJS et ffmpeg de youtubedl-android doivent être dans l'APK.
           unzip -l "dist/Orpheus-$V-android-arm64.apk" | grep -E "lib/arm64-v8a/lib(python|qjs|ffmpeg|ssl|crypto)" || { echo "::error::bibliothèques natives manquantes"; exit 1; }
+          # Manifeste lu par UpdateChecker (canal « master ») : une seule APK dans l'artefact pour test-android.sh.
+          NOTES="$(git log -n 5 --pretty=format:'- %s (%h)')"
+          python3 - "$V" "$SHORT_SHA" "$GITHUB_SHA" "$BUILD_TIME" "$GITHUB_RUN_NUMBER" "$GITHUB_REPOSITORY" "$NOTES" "dist/Orpheus-$V-android-arm64.apk" <<'PY'
+          import datetime, json, os, sys
+          ver, short_sha, full_sha, build_time, run_num, repo, notes, apk_path = sys.argv[1:]
+          maj, min_, pat = [int(x) for x in ver.split(".")[:3]]
+          vc = (maj * 10000 + min_ * 100 + pat) * 1000 + (int(run_num) % 1000)
+          manifest = {
+              "version": ver,
+              "commit": short_sha,
+              "fullCommit": full_sha,
+              "versionCode": vc,
+              "buildTime": int(build_time),
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "apkUrl": f"https://github.com/{repo}/releases/download/latest-master/Orpheus-android-arm64.apk",
+              "apkSize": os.path.getsize(apk_path),
+              "releaseUrl": f"https://github.com/{repo}/releases/tag/latest-master",
+              "notes": notes,
+          }
+          with open("dist/update-android.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          PY
+          cat dist/update-android.json
           ls -l dist
 
       - uses: actions/upload-artifact@v6
         with:
           name: orpheus-android
-          path: dist/*.apk
+          path: |
+            dist/*.apk
+            dist/update-android.json
           if-no-files-found: error
 
   android-test:
@@ -425,6 +456,38 @@ jobs:
             screenshot-android.png
             logcat.txt
           if-no-files-found: ignore
+
+  rolling-android:
+    name: Android — publication mise à jour auto (latest-master)
+    if: (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [android-test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: orpheus-android
+          path: dist
+      - name: Publication de la release glissante latest-master
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          apk="$(ls dist/Orpheus-*-android-arm64.apk | head -1)"
+          cp "$apk" dist/Orpheus-android-arm64.apk
+          ver="$(python3 -c 'import json; d=json.load(open("dist/update-android.json")); print(d["version"])')"
+          sha="$(python3 -c 'import json; d=json.load(open("dist/update-android.json")); print(d["commit"])')"
+          full_sha="$(python3 -c 'import json; d=json.load(open("dist/update-android.json")); print(d["fullCommit"])')"
+          notes="$(python3 -c 'import json; d=json.load(open("dist/update-android.json")); print(d["notes"])')"
+          title="Orpheus ${ver} (master · ${sha})"
+          if gh release view latest-master --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload latest-master dist/Orpheus-android-arm64.apk dist/update-android.json --repo "$GH_REPO" --clobber
+            gh release edit latest-master --repo "$GH_REPO" --title "$title" --notes "$notes" --prerelease
+          else
+            gh release create latest-master dist/Orpheus-android-arm64.apk dist/update-android.json \
+              --repo "$GH_REPO" --target "$full_sha" --prerelease --title "$title" --notes "$notes"
+          fi
 
   release:
     name: Ajout à la release

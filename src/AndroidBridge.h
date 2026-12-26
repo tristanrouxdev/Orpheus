@@ -43,6 +43,10 @@ bool requestStoragePermission();
 bool hasAudioPermission();
 bool requestAudioPermission();
 void scanLocalAudio(QObject *receiver, const QString &coversDir, std::function<void(QString json)> done);
+// Mise à jour intégrée (APK téléchargé dans le cache et ouvert via FileProvider).
+QString updatesCacheDir();
+bool canInstallPackages();
+QString installApk(const QString &apkPath);
 // Page de connexion de Spotify ; le cookie de session arrive par Backend::spotifyConnectCookie().
 void showSpotifyLogin();
 // Bouton Retour pendant la lecture : l'application passe en arrière-plan au lieu de quitter.
