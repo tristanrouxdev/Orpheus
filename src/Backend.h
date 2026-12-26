@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QColor>
 #include <QObject>
 #include <QTimer>
 #include <QVariantList>
@@ -29,6 +30,7 @@ class Backend : public QObject {
     Q_PROPERTY(TrackModel *localResults READ localResults CONSTANT)
     Q_PROPERTY(TrackModel *playlistTracks READ playlistTracks CONSTANT)
     Q_PROPERTY(TrackModel *queueModel READ queueModel CONSTANT)
+    Q_PROPERTY(TrackModel *recentTracks READ recentTracks CONSTANT)
     Q_PROPERTY(QVariantList playlists READ playlists NOTIFY playlistsChanged)
     Q_PROPERTY(QVariantMap currentPlaylist READ currentPlaylist NOTIFY currentPlaylistChanged)
     // Texte de la barre de recherche de la playlist ouverte ("" = tous les morceaux).
@@ -49,7 +51,9 @@ class Backend : public QObject {
     Q_PROPERTY(int queueIndex READ queueIndex NOTIFY trackChanged)
     Q_PROPERTY(QString title READ title NOTIFY trackChanged)
     Q_PROPERTY(QString artist READ artist NOTIFY trackChanged)
+    Q_PROPERTY(QString album READ album NOTIFY trackChanged)
     Q_PROPERTY(QString cover READ cover NOTIFY trackChanged)
+    Q_PROPERTY(QColor coverAccentColor READ coverAccentColor NOTIFY trackChanged)
     Q_PROPERTY(bool paused READ paused NOTIFY playerChanged)
     Q_PROPERTY(bool loading READ loading NOTIFY playerChanged)
     Q_PROPERTY(double position READ position NOTIFY positionChanged)
@@ -109,6 +113,7 @@ public:
     TrackModel *localResults() { return &m_local; }
     TrackModel *playlistTracks() { return &m_playlistTracks; }
     TrackModel *queueModel() { return &m_queue; }
+    TrackModel *recentTracks() { return &m_recentTracks; }
     QVariantList playlists() const { return m_playlists; }
     QVariantMap currentPlaylist() const { return m_currentPlaylist; }
     QString playlistFilter() const { return m_playlistFilter; }
@@ -130,6 +135,7 @@ public:
     QString artist() const { return m_player->current() ? m_player->current()->artist : QString(); }
     QString album() const { return m_player->current() ? m_player->current()->album : QString(); }
     QString cover() const;
+    QColor coverAccentColor() const { return m_coverAccentColor; }
     bool paused() const { return m_player->paused(); }
     bool loading() const { return m_player->loading(); }
     double position() const { return m_player->position(); }
@@ -278,6 +284,10 @@ private:
     void resolve(const Track &input, TrackResolver::Callback cb) { m_resolver->resolve(input, std::move(cb)); }
     TrackModel *model(const QString &list);
     void refreshPlaylists();
+    void refreshRecent();
+    void enrichPlaylist(Playlist &p) const;
+    QString resolveCoverUrl(const QString &ytId, const QString &thumbnail) const;
+    void updateCoverAccent();
     void refreshJobs();
     void scheduleRefresh();
     void setTargetPlaylist(qint64 id);
@@ -308,7 +318,8 @@ private:
     GenreService *m_genres = nullptr;
     JamController *m_jam = nullptr;
     UpdateChecker *m_updates = nullptr;
-    TrackModel m_search, m_local, m_playlistTracks, m_queue, m_statsTracks;
+    TrackModel m_search, m_local, m_playlistTracks, m_queue, m_recentTracks, m_statsTracks;
+    QColor m_coverAccentColor{QStringLiteral("#28303A")};
     QVariantList m_playlists, m_jobs, m_remoteYoutube, m_remoteSpotify;
     QVariantMap m_currentPlaylist;
     qint64 m_currentPlaylistId = 0;

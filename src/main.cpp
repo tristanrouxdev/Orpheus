@@ -92,6 +92,8 @@ int main(int argc, char *argv[])
     // Avec MPRIS, les touches multimédia passent par le bureau : pas de raccourcis
     // en double dans la fenêtre.
     engine.rootContext()->setContextProperty("mprisActive", mprisActive);
+    // Outil de développement : ORPHEUS_MOBILE=1 simule l'interface téléphone sur ordinateur.
+    engine.rootContext()->setContextProperty("orpheusForceMobile", qEnvironmentVariableIntValue("ORPHEUS_MOBILE") == 1);
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app, [] { QCoreApplication::exit(1); },
                      Qt::QueuedConnection);
     engine.loadFromModule("Orpheus", "Main");
@@ -119,6 +121,9 @@ int main(int argc, char *argv[])
         });
         backend.search(q, "youtube");
     }
+
+    if (qEnvironmentVariableIntValue("ORPHEUS_DEMO_PLAY_RECENT") == 1 && backend.recentTracks()->count() > 0)
+        backend.play("recent", 0);
 
     // ORPHEUS_VIEW=lyrics|stats|playlist:<id>|… : vue affichée au démarrage (captures d'écran).
     if (const QString v = qEnvironmentVariable("ORPHEUS_VIEW"); !v.isEmpty() && !engine.rootObjects().isEmpty())

@@ -47,6 +47,7 @@ qt_standard_project_setup(REQUIRES 6.5)
 add_library(orpheus_core STATIC
     src/Paths.cpp
     src/Track.cpp
+    src/CoverColor.cpp
     src/Database.cpp
     src/Matcher.cpp
     src/YtDlp.cpp
@@ -66,7 +67,7 @@ if(ANDROID)
 endif()
 target_include_directories(orpheus_core PUBLIC src)
 # Mises à jour : version locale (celle du projet) comparée à la dernière release GitHub.
-set(ORPHEUS_REPO "killex8569/Orpheus" CACHE STRING "Dépôt GitHub dont les releases sont suivies")
+set(ORPHEUS_REPO "tristanrouxdev/Orpheus" CACHE STRING "Dépôt GitHub dont les releases sont suivies")
 target_compile_definitions(orpheus_core PRIVATE ORPHEUS_VERSION="${PROJECT_VERSION}" ORPHEUS_REPO="${ORPHEUS_REPO}")
 # Version empaquetée (ex. « rpm ») : la mise à jour passe par le nouveau paquet de la release.
 set(ORPHEUS_PACKAGE "" CACHE STRING "Format de paquet (rpm…) ; vide pour une compilation depuis les sources")
@@ -150,7 +151,8 @@ endif()
 # Doit précéder qt_add_qml_module. Les fichiers QML sont placés à la racine du module
 # (sinon l'import implicite du dossier qml/ masquerait le singleton OTheme).
 set_source_files_properties(qml/OTheme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
-file(GLOB QML_SOURCES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} qml/*.qml)
+set_source_files_properties(qml/mobile/MobileTheme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+file(GLOB QML_SOURCES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} qml/*.qml qml/mobile/*.qml)
 foreach(f ${QML_SOURCES})
     get_filename_component(name ${f} NAME)
     set_source_files_properties(${f} PROPERTIES QT_RESOURCE_ALIAS ${name})
@@ -188,6 +190,22 @@ qt_add_qml_module(orpheus
         qml/StatsView.qml
         qml/JamView.qml
         qml/UpdatesView.qml
+        qml/mobile/MobileTheme.qml
+        qml/mobile/MobileCoverArt.qml
+        qml/mobile/MobileTrackRow.qml
+        qml/mobile/MobileBottomSheet.qml
+        qml/mobile/MobileCreateSheet.qml
+        qml/mobile/MobileProfileSheet.qml
+        qml/mobile/MobileTrackSheet.qml
+        qml/mobile/MobilePlaylistOptionsSheet.qml
+        qml/mobile/MobileHomeView.qml
+        qml/mobile/MobileSearchView.qml
+        qml/mobile/MobileLibraryView.qml
+        qml/mobile/MobilePlaylistView.qml
+        qml/mobile/MobileMiniPlayer.qml
+        qml/mobile/MobileNowPlayingSheet.qml
+        qml/mobile/MobileSubViewWrapper.qml
+        qml/mobile/MobileShell.qml
     RESOURCES ${ICONS}
 )
 

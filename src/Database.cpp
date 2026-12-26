@@ -35,7 +35,10 @@ QVariantMap Playlist::toMap() const
             {"durationText", formatTime(totalDuration)},
             {"diskSize", diskSize},
             {"diskSizeText", QLocale().formattedDataSize(diskSize)},
-            {"folder", folder}};
+            {"folder", folder},
+            {"cover", covers.isEmpty() ? QString() : covers.first()},
+            {"covers", covers},
+            {"accentColor", accentColor.isEmpty() ? QStringLiteral("#28303A") : accentColor}};
 }
 
 QVariantMap ImportJob::toMap() const
@@ -505,6 +508,14 @@ QList<Track> Database::tracksInState(const QString &state) const
     return queryTracks(QStringLiteral("SELECT %1 FROM tracks WHERE state = ? ORDER BY id").arg(kTrackCols), {state});
 }
 
+QList<Track> Database::recentTracks(int limit) const
+{
+    return queryTracks(QStringLiteral("SELECT %1 FROM tracks WHERE last_played IS NOT NULL AND last_played > 0 "
+                                      "ORDER BY last_played DESC LIMIT ?")
+                           .arg(kTrackCols),
+                       {limit});
+}
+
 QList<Track> Database::searchLocal(const QString &query, int limit) const
 {
     // Chaque mot doit apparaître dans le titre, l'artiste ou l'album (dans n'importe quel ordre).
@@ -586,6 +597,33 @@ std::optional<Playlist> Database::playlist(qint64 id) const
         if (p.id == id)
             return p;
     return std::nullopt;
+}
+
+QList<QPair<QString, QString>> Database::playlistCoverSources(qint64 playlistId, int limit) const
+{
+    QList<QPair<QString, QString>> out;
+    if (limit <= 0)
+        return out;
+    const QString order = playlistId == m_cachePlaylist
+        ? QStringLiteral("COALESCE(t.last_played, t.added_at) DESC, pt.position ASC")
+        : QStringLiteral("pt.position ASC");
+    QSqlQuery q = exec(db(),
+                       QStringLiteral("SELECT t.yt_id, COALESCE(t.thumbnail, '') FROM playlist_tracks pt "
+                                      "JOIN tracks t ON t.id = pt.track_id WHERE pt.playlist_id = ? "
+                                      "ORDER BY %1")
+                           .arg(order),
+                       {playlistId});
+    QSet<QString> seen;
+    while (q.next() && out.size() < limit) {
+        const QString ytId = q.value(0).toString();
+        const QString thumb = q.value(1).toString();
+        const QString key = ytId.isEmpty() ? thumb : ytId;
+        if (key.isEmpty() || seen.contains(key))
+            continue;
+        seen.insert(key);
+        out.append({ytId, thumb});
+    }
+    return out;
 }
 
 qint64 Database::createPlaylist(const QString &name, const QString &kind, const QString &sourceRef)

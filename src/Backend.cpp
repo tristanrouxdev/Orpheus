@@ -11,6 +11,7 @@
 #include <QUrl>
 #include <algorithm>
 
+#include "CoverColor.h"
 #include "Matcher.h"
 #ifdef Q_OS_ANDROID
 #include "AndroidBridge.h"
@@ -18,7 +19,7 @@
 
 Backend::Backend(const Paths &paths, QObject *parent)
     : QObject(parent), m_paths(paths), m_search(&m_paths), m_local(&m_paths), m_playlistTracks(&m_paths), m_queue(&m_paths),
-      m_statsTracks(&m_paths)
+      m_recentTracks(&m_paths), m_statsTracks(&m_paths)
 {
 }
 
@@ -74,8 +75,12 @@ bool Backend::init(QString *error)
     m_searchSource = m_db.setting("search_source", "youtube");
 
     connect(m_player, &Player::stateChanged, this, &Backend::playerChanged);
-    connect(m_player, &Player::trackChanged, this, &Backend::trackChanged);
-    connect(m_player, &Player::trackChanged, this, &Backend::playerChanged);
+    connect(m_player, &Player::trackChanged, this, [this] {
+        updateCoverAccent();
+        refreshRecent();
+        emit trackChanged();
+        emit playerChanged();
+    });
     connect(m_player, &Player::queueChanged, this, [this] {
         m_queue.setTracks(m_player->queue());
         emit trackChanged();
@@ -105,15 +110,19 @@ bool Backend::init(QString *error)
             m_genres->enqueueTrack(id, false);
         }
         if (const auto t = m_db.track(id)) {
-            for (TrackModel *m : {&m_search, &m_local, &m_playlistTracks, m_jam->queue()})
+            for (TrackModel *m : {&m_search, &m_local, &m_playlistTracks, &m_recentTracks, m_jam->queue()})
                 m->updateTrack(*t);
+        }
+        if (ok && id == currentTrackId()) {
+            updateCoverAccent();
+            emit trackChanged();
         }
         scheduleRefresh();
     });
     connect(m_genres, &GenreService::statusChanged, this, &Backend::stylesStatusChanged);
     connect(m_genres, &GenreService::trackStylesChanged, this, [this](qint64 id) {
         if (const auto t = m_db.track(id)) {
-            for (TrackModel *m : {&m_search, &m_local, &m_playlistTracks, &m_queue, &m_statsTracks, m_jam->queue()})
+            for (TrackModel *m : {&m_search, &m_local, &m_playlistTracks, &m_queue, &m_recentTracks, &m_statsTracks, m_jam->queue()})
                 m->updateTrack(*t);
         }
         emit stylesCatalogChanged();
@@ -144,6 +153,7 @@ bool Backend::init(QString *error)
 
     m_targetPlaylistId = m_db.setting("target_playlist").toLongLong();
     refreshPlaylists();
+    refreshRecent();
     refreshJobs();
     m_yt->selectNewest([this](QString v) {
         m_ytdlpVersion = v;
@@ -175,15 +185,72 @@ bool Backend::init(QString *error)
 
 // ---------- Propriétés ----------
 
+QString Backend::resolveCoverUrl(const QString &ytId, const QString &thumbnail) const
+{
+    if (!ytId.isEmpty()) {
+        const QString local = m_paths.coverFile(ytId);
+        if (QFileInfo::exists(local))
+            return QUrl::fromLocalFile(local).toString();
+    }
+    if (thumbnail.startsWith(QLatin1String("http")))
+        return thumbnail;
+    return ytId.isEmpty() ? QString() : thumbUrl(ytId);
+}
+
 QString Backend::cover() const
 {
     const auto t = m_player->current();
-    if (!t)
-        return {};
-    const QString local = m_paths.coverFile(t->ytId);
-    if (QFileInfo::exists(local))
-        return QUrl::fromLocalFile(local).toString();
-    return t->thumbnail.startsWith("http") ? t->thumbnail : thumbUrl(t->ytId);
+    return t ? resolveCoverUrl(t->ytId, t->thumbnail) : QString();
+}
+
+void Backend::updateCoverAccent()
+{
+    const QColor fallback(QStringLiteral("#28303A"));
+    const auto t = m_player->current();
+    if (!t) {
+        m_coverAccentColor = fallback;
+        return;
+    }
+    if (!t->ytId.isEmpty()) {
+        const QString local = m_paths.coverFile(t->ytId);
+        if (QFileInfo::exists(local)) {
+            m_coverAccentColor = extractCoverAccentColorFromFile(local, fallback);
+            return;
+        }
+    }
+    const uint h = qHash(t->title + t->artist) % 360;
+    m_coverAccentColor = QColor::fromHsl(int(h), 102, 58).toRgb();
+}
+
+void Backend::enrichPlaylist(Playlist &p) const
+{
+    p.covers.clear();
+    const auto sources = m_db.playlistCoverSources(p.id, 4);
+    for (const auto &[ytId, thumb] : sources) {
+        const QString url = resolveCoverUrl(ytId, thumb);
+        if (!url.isEmpty())
+            p.covers.append(url);
+    }
+    if (p.kind == QLatin1String("cache")) {
+        p.accentColor = QStringLiteral("#273C99");
+        return;
+    }
+    for (const auto &[ytId, _] : sources) {
+        if (!ytId.isEmpty()) {
+            const QString local = m_paths.coverFile(ytId);
+            if (QFileInfo::exists(local)) {
+                p.accentColor = extractCoverAccentColorFromFile(local).name();
+                return;
+            }
+        }
+    }
+    const uint h = qHash(p.name) % 360;
+    p.accentColor = QColor::fromHsl(int(h), 110, 58).toRgb().name();
+}
+
+void Backend::refreshRecent()
+{
+    m_recentTracks.setTracks(m_db.recentTracks(20));
 }
 
 QString Backend::quality() const
@@ -231,11 +298,14 @@ void Backend::refreshPlaylists()
         m_dl->schedulePlacement();
     }
     m_playlists.clear();
-    for (const Playlist &p : m_db.playlists())
+    for (Playlist p : m_db.playlists()) {
+        enrichPlaylist(p);
         m_playlists.append(p.toMap());
+    }
     emit playlistsChanged();
     if (m_currentPlaylistId > 0) {
-        if (const auto p = m_db.playlist(m_currentPlaylistId)) {
+        if (auto p = m_db.playlist(m_currentPlaylistId)) {
+            enrichPlaylist(*p);
             m_currentPlaylist = p->toMap();
             emit currentPlaylistChanged();
         }
@@ -316,6 +386,8 @@ TrackModel *Backend::model(const QString &list)
         return &m_playlistTracks;
     if (list == "queue")
         return &m_queue;
+    if (list == "recent")
+        return &m_recentTracks;
     if (list == "stats")
         return &m_statsTracks;
     if (list == "jam")
@@ -434,6 +506,7 @@ void Backend::play(const QString &list, int row)
         for (const Track &r : std::as_const(list)) {
             m_search.updateTrack(r);
             m_local.updateTrack(r);
+            m_recentTracks.updateTrack(r);
         }
         m_playingPlaylistId = 0;
         // Les résultats suivants ne sont pas téléchargés d'avance : seul leur flux est préparé.
@@ -730,7 +803,9 @@ void Backend::openPlaylist(qint64 id)
         m_playlistSort = m_db.setting(QStringLiteral("playlist_sort_%1").arg(id), QStringLiteral("order"));
     }
     m_currentPlaylistId = id;
-    m_currentPlaylist = p->toMap();
+    Playlist pl = *p;
+    enrichPlaylist(pl);
+    m_currentPlaylist = pl.toMap();
     if (p->kind == "user" && id != m_targetPlaylistId) {
         // Playlist personnelle ouverte : c'est elle qu'on complète.
         setTargetPlaylist(id);

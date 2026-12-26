@@ -1,5 +1,6 @@
 #include <QDir>
 #include <QFile>
+#include <QImage>
 #include <QSignalSpy>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -8,6 +9,7 @@
 
 #include <QTimer>
 
+#include "CoverColor.h"
 #include "Database.h"
 #include "Downloader.h"
 #include "GenreService.h"
@@ -820,6 +822,79 @@ private slots:
         QCOMPARE(plTracks.size(), 1);
         QCOMPARE(plTracks[0].styles, QStringList({"Hardcore", "Super motivante"}));
         QVERIFY(db.allKnownStyles().contains("Super motivante"));
+    }
+
+    void playlistCoversAndRecentTracks()
+    {
+        QTemporaryDir dir;
+        Database db;
+        const QString dbPath = dir.filePath("c.db");
+        QVERIFY(db.open(dbPath, nullptr));
+
+        const qint64 emptyPl = db.createPlaylist("Vide", "user");
+        QVERIFY(db.playlistCoverSources(emptyPl, 4).isEmpty());
+
+        const qint64 mixPl = db.createPlaylist("Mix", "user");
+        QList<Track> ts;
+        for (int i = 1; i <= 5; ++i) {
+            Track t = input(QString("yt00000000%1").arg(i), QString("Art %1").arg(i), QString("Song %1").arg(i));
+            t.thumbnail = QString("https://example.com/c%1.jpg").arg(i);
+            const Track saved = db.upsertTrack(t);
+            ts.append(saved);
+            db.addToPlaylist(mixPl, saved.id);
+        }
+        // Duplique le premier titre / miniature : ne doit pas créer de doublon dans la mosaïque.
+        const auto sources = db.playlistCoverSources(mixPl, 4);
+        QCOMPARE(sources.size(), 4);
+        QCOMPARE(sources[0].first, QString("yt000000001"));
+        QCOMPARE(sources[3].first, QString("yt000000004"));
+
+        // Morceaux récents : uniquement ceux avec last_played > 0, triés du plus récent au plus ancien.
+        db.markStarted(ts[1].id);
+        db.markStarted(ts[3].id);
+        {
+            QSqlDatabase raw = QSqlDatabase::database("orpheus");
+            QSqlQuery q(raw);
+            q.prepare("UPDATE tracks SET last_played = ? WHERE id = ?");
+            q.addBindValue(1000);
+            q.addBindValue(ts[1].id);
+            QVERIFY(q.exec());
+            q.prepare("UPDATE tracks SET last_played = ? WHERE id = ?");
+            q.addBindValue(2000);
+            q.addBindValue(ts[3].id);
+            QVERIFY(q.exec());
+        }
+        const QList<Track> rec = db.recentTracks(10);
+        QCOMPARE(rec.size(), 2);
+        QCOMPARE(rec[0].id, ts[3].id);
+        QCOMPARE(rec[1].id, ts[1].id);
+    }
+
+    void coverAccentColorExtraction()
+    {
+        const QColor fallback("#28303A");
+        QCOMPARE(extractCoverAccentColor(QImage(), fallback), fallback);
+
+        QImage white(16, 16, QImage::Format_RGB32);
+        white.fill(Qt::white);
+        const QColor fromWhite = extractCoverAccentColor(white, fallback);
+        QVERIFY2(fromWhite.lightnessF() >= 0.17 && fromWhite.lightnessF() <= 0.31,
+                 qPrintable(QString::number(fromWhite.lightnessF())));
+
+        QImage black(16, 16, QImage::Format_RGB32);
+        black.fill(Qt::black);
+        const QColor fromBlack = extractCoverAccentColor(black, fallback);
+        QVERIFY2(fromBlack.lightnessF() >= 0.17 && fromBlack.lightnessF() <= 0.31,
+                 qPrintable(QString::number(fromBlack.lightnessF())));
+
+        QImage red(16, 16, QImage::Format_RGB32);
+        red.fill(QColor(255, 30, 30));
+        const QColor fromRed = extractCoverAccentColor(red, fallback);
+        QVERIFY(fromRed.hue() < 25 || fromRed.hue() > 335);
+        QVERIFY(fromRed.hslSaturationF() <= 0.60);
+        QVERIFY(fromRed.lightnessF() >= 0.17 && fromRed.lightnessF() <= 0.31);
+
+        QCOMPARE(extractCoverAccentColorFromFile("/nonexistent/orpheus_cover.jpg", fallback), fallback);
     }
 };
 

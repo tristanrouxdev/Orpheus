@@ -21,6 +21,8 @@ struct Playlist {
     double totalDuration = 0;
     qint64 diskSize = 0;  // octets des morceaux de la playlist présents en local
     QString folder;       // dossier choisi pour ses fichiers ("" = bibliothèque d'Orpheus)
+    QStringList covers;   // jusqu'à 4 URLs de pochettes (mosaïque 2x2 sur mobile)
+    QString accentColor;  // couleur dominante sombre (#RRGGBB)
     QVariantMap toMap() const;
 };
 
@@ -95,6 +97,7 @@ public:
     // (le compteur, lui, n'avance qu'après la moitié du morceau : recordPlay).
     void markStarted(qint64 id);
     QList<Track> tracksInState(const QString &state) const;
+    QList<Track> recentTracks(int limit = 20) const;
     QList<Track> searchLocal(const QString &q, int limit) const;
 
     // Écoutes (comptées au-delà de 50 % du morceau réellement écouté)
@@ -118,6 +121,7 @@ public:
     // Playlists
     QList<Playlist> playlists() const;
     std::optional<Playlist> playlist(qint64 id) const;
+    QList<QPair<QString, QString>> playlistCoverSources(qint64 playlistId, int limit = 4) const;
     qint64 createPlaylist(const QString &name, const QString &kind, const QString &sourceRef = {});
     std::optional<qint64> playlistBySource(const QString &kind, const QString &sourceRef) const;
     void renamePlaylist(qint64 id, const QString &name);
