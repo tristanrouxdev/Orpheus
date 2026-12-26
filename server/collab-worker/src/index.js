@@ -517,11 +517,9 @@ export async function handleRequest(request, env) {
       record.recentOpIds = record.recentOpIds.slice(-MAX_RECENT_OPS);
     }
 
-    if (mutated || actor) {
-      if (mutated) {
-        record.version += 1;
-        record.updatedAt = Math.floor(Date.now() / 1000);
-      }
+    if (mutated) {
+      record.version += 1;
+      record.updatedAt = Math.floor(Date.now() / 1000);
       await env.PLAYLISTS.put(`pl:${id}`, JSON.stringify(record));
     }
     return jsonResponse({ playlist: publicPlaylist(record) });

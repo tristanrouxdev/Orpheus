@@ -1,7 +1,13 @@
 name = "orpheus-collab"
 main = "src/index.js"
-compatibility_date = "2025-01-01"
+compatibility_date = "2026-12-26"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
 
 [[kv_namespaces]]
 binding = "PLAYLISTS"
-id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+id = "aafeef25ce76487481207fb307b0aadc"

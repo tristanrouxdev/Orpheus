@@ -72,7 +72,7 @@ endif()
 target_include_directories(orpheus_core PUBLIC src)
 # Mises à jour : version locale (celle du projet) comparée à la dernière release GitHub.
 set(ORPHEUS_REPO "tristanrouxdev/Orpheus" CACHE STRING "Dépôt GitHub dont les releases sont suivies")
-set(ORPHEUS_COLLAB_RELAY "" CACHE STRING "URL par défaut du relais de playlists collaboratives")
+set(ORPHEUS_COLLAB_RELAY "https://orpheus-collab.tristanrouxdev.workers.dev" CACHE STRING "URL par défaut du relais de playlists collaboratives")
 if(DEFINED ENV{GITHUB_SHA} AND NOT "$ENV{GITHUB_SHA}" STREQUAL "")
     string(SUBSTRING "$ENV{GITHUB_SHA}" 0 7 ORPHEUS_GIT_SHA)
 else()
