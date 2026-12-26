@@ -6,6 +6,7 @@ import QtQuick.Layouts
 Item {
     id: root
     property bool open: false
+    property bool ready: false
     property real dragY: 0
     property bool dragging: false
 
@@ -14,6 +15,20 @@ Item {
     signal openLyrics()
     signal openQueue()
     signal openTrackActions()
+
+    Component.onCompleted: Qt.callLater(() => { ready = true })
+
+    function show() {
+        dragY = 0
+        open = true
+    }
+
+    function toggle() {
+        if (open)
+            close()
+        else
+            show()
+    }
 
     function close() {
         if (open) {
@@ -41,7 +56,7 @@ Item {
         id: slideT
         y: root.open ? root.dragY : root.height
         Behavior on y {
-            enabled: !root.dragging
+            enabled: root.ready && !root.dragging
             NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
         }
     }

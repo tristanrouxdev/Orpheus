@@ -10,9 +10,9 @@ Item {
     property string activeTab: "home"    // home | search | library
     property string subView: ""          // "" | playlist | lyrics | queue | jam | import | settings | stats | updates
     property var playlistId: 0
-    property bool createOpen: false
-    property bool profileOpen: false
-    property bool nowPlayingOpen: false
+    readonly property bool createOpen: createSheet.open
+    readonly property bool profileOpen: profileSheet.open
+    readonly property bool nowPlayingOpen: nowPlayingSheet.open
 
     readonly property var subViewTitles: ({
         "lyrics": "Paroles",
@@ -29,45 +29,45 @@ Item {
         if (v === "home") {
             activeTab = "home"
             subView = ""
-            createOpen = false
-            profileOpen = false
-            nowPlayingOpen = false
+            createSheet.close()
+            profileSheet.close()
+            nowPlayingSheet.close()
         } else if (v === "search") {
             activeTab = "search"
             subView = ""
-            createOpen = false
-            profileOpen = false
-            nowPlayingOpen = false
+            createSheet.close()
+            profileSheet.close()
+            nowPlayingSheet.close()
         } else if (v === "library") {
             activeTab = "library"
             subView = ""
-            createOpen = false
-            profileOpen = false
-            nowPlayingOpen = false
+            createSheet.close()
+            profileSheet.close()
+            nowPlayingSheet.close()
         } else if (v === "create") {
-            createOpen = true
-            profileOpen = false
-            nowPlayingOpen = false
+            profileSheet.close()
+            nowPlayingSheet.close()
+            createSheet.show()
         } else if (v === "profile") {
-            profileOpen = true
-            createOpen = false
-            nowPlayingOpen = false
+            createSheet.close()
+            nowPlayingSheet.close()
+            profileSheet.show()
         } else if (v === "nowplaying") {
-            nowPlayingOpen = true
-            createOpen = false
-            profileOpen = false
+            createSheet.close()
+            profileSheet.close()
+            nowPlayingSheet.show()
         } else if (v === "playlist") {
-            createOpen = false
-            profileOpen = false
-            nowPlayingOpen = false
+            createSheet.close()
+            profileSheet.close()
+            nowPlayingSheet.close()
             playlistId = id
             backend.openPlaylist(id)
             subView = "playlist"
         } else if (v === "lyrics" || v === "queue" || v === "jam" || v === "import"
                    || v === "settings" || v === "stats" || v === "updates") {
-            createOpen = false
-            profileOpen = false
-            nowPlayingOpen = false
+            createSheet.close()
+            profileSheet.close()
+            nowPlayingSheet.close()
             subView = v
         }
     }
@@ -85,16 +85,16 @@ Item {
             playlistOptionsSheet.close()
             return true
         }
-        if (createOpen) {
-            createOpen = false
+        if (createSheet.open) {
+            createSheet.close()
             return true
         }
-        if (profileOpen) {
-            profileOpen = false
+        if (profileSheet.open) {
+            profileSheet.close()
             return true
         }
-        if (nowPlayingOpen) {
-            nowPlayingOpen = false
+        if (nowPlayingSheet.open) {
+            nowPlayingSheet.close()
             return true
         }
         if (subView !== "") {
@@ -137,7 +137,7 @@ Item {
         currentIndex: ["home", "search", "library"].indexOf(root.activeTab)
 
         MobileHomeView {
-            onOpenProfile: root.profileOpen = true
+            onOpenProfile: { createSheet.close(); profileSheet.show() }
             onOpenPlaylist: (id) => root.navigate("playlist", id)
             onOpenView: (v) => root.navigate(v, 0)
             onOpenTrackMenu: (list, row, info) => trackSheet.openFor(list, row, info, false)
@@ -145,14 +145,14 @@ Item {
 
         MobileSearchView {
             id: searchView
-            onOpenProfile: root.profileOpen = true
+            onOpenProfile: { createSheet.close(); profileSheet.show() }
             onOpenPlaylist: (id) => root.navigate("playlist", id)
             onOpenView: (v) => root.navigate(v, 0)
             onOpenTrackMenu: (list, row, info) => trackSheet.openFor(list, row, info, false)
         }
 
         MobileLibraryView {
-            onOpenProfile: root.profileOpen = true
+            onOpenProfile: { createSheet.close(); profileSheet.show() }
             onOpenPlaylist: (id) => root.navigate("playlist", id)
             onNewPlaylist: ApplicationWindow.window.askNewPlaylist("", -1)
             onOpenPlaylistOptions: (pl, idx, total) => playlistOptionsSheet.openFor(pl, idx, total)
@@ -223,7 +223,7 @@ Item {
         anchors.bottomMargin: MobileTheme.miniPlayerGap
         z: 12
         visible: backend.hasTrack && !root.createOpen
-        onOpenPlayer: root.nowPlayingOpen = true
+        onOpenPlayer: { createSheet.close(); profileSheet.close(); nowPlayingSheet.show() }
         onOpenJam: root.navigate("jam", 0)
         onOpenTrackActions: root.openCurrentTrackActions()
     }
@@ -302,34 +302,31 @@ Item {
                 onClicked: root.navigate("library", 0)
             }
             NavTab {
-                iconName: root.createOpen ? "close" : "plus"
+                iconName: createSheet.open ? "close" : "plus"
                 label: "Créer"
-                isCloseCircle: root.createOpen
-                onClicked: root.createOpen = !root.createOpen
+                isCloseCircle: createSheet.open
+                onClicked: { profileSheet.close(); createSheet.toggle() }
             }
         }
     }
 
     // ---------- Couche 5 : Feuilles & Lecteur plein écran ----------
     MobileCreateSheet {
+        id: createSheet
         z: 14
-        open: root.createOpen
-        onClosed: root.createOpen = false
         onCreatePlaylist: ApplicationWindow.window.askNewPlaylist("", -1)
         onOpenView: (v) => root.navigate(v, 0)
     }
 
     MobileProfileSheet {
+        id: profileSheet
         z: 25
-        open: root.profileOpen
-        onClosed: root.profileOpen = false
         onOpenView: (v) => root.navigate(v, 0)
     }
 
     MobileNowPlayingSheet {
+        id: nowPlayingSheet
         z: 35
-        open: root.nowPlayingOpen
-        onClosed: root.nowPlayingOpen = false
         onOpenJam: root.navigate("jam", 0)
         onOpenLyrics: root.navigate("lyrics", 0)
         onOpenQueue: root.navigate("queue", 0)

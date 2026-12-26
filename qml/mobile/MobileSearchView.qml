@@ -95,29 +95,33 @@ Item {
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 12
+                    Layout.leftMargin: -6
+                    spacing: 6
 
                     AbstractButton {
                         id: avatarBtn
-                        Layout.preferredWidth: 32
-                        Layout.preferredHeight: 32
+                        Layout.preferredWidth: 44
+                        Layout.preferredHeight: 44
                         padding: 0
                         focusPolicy: Qt.NoFocus
                         onClicked: root.openProfile()
-                        background: Rectangle {
-                            radius: 16
-                            color: MobileTheme.surface
-                            clip: true
-                            opacity: avatarBtn.down ? 0.8 : 1.0
-                        }
+                        background: Item {}
                         contentItem: Item {
-                            Image {
+                            Rectangle {
                                 anchors.centerIn: parent
-                                width: 28
-                                height: 28
-                                source: OTheme.icon("orpheus")
-                                sourceSize: Qt.size(56, 56)
-                                fillMode: Image.PreserveAspectFit
+                                width: 32
+                                height: 32
+                                radius: 16
+                                color: avatarBtn.down ? MobileTheme.surfacePressed : MobileTheme.surface
+                                clip: true
+                                Image {
+                                    anchors.centerIn: parent
+                                    width: 22
+                                    height: 22
+                                    source: OTheme.icon("orpheus")
+                                    sourceSize: Qt.size(48, 48)
+                                    fillMode: Image.PreserveAspectFit
+                                }
                             }
                         }
                     }

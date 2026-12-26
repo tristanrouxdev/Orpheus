@@ -23,7 +23,6 @@ Item {
     readonly property bool filtering: backend.playlistFilter !== ""
     readonly property bool editable: !isCache && !filtering && backend.playlistSort === "order"
                                      && backend.playlistStyleFilter === ""
-    property bool sortSheetOpen: false
 
     readonly property var sortOptions: [
         { key: "order", label: "Ordre d'origine" },
@@ -51,8 +50,6 @@ Item {
     }
 
     Component.onCompleted: shownId = (p && p.id) ? p.id : 0
-
-    onSortSheetOpenChanged: sortSheet.open = sortSheetOpen
 
     function focusFilter() {
         if (trackList.headerItem)
@@ -443,7 +440,7 @@ Item {
                             label: "Trier"
                             outlinedActive: backend.playlistSort !== "order"
                             anchors.verticalCenter: parent.verticalCenter
-                            onClicked: root.sortSheetOpen = true
+                            onClicked: sortSheet.show()
                         }
 
                         FilterPill {
@@ -561,7 +558,10 @@ Item {
     MobileBottomSheet {
         id: sortSheet
         title: "Trier par"
-        onClosed: root.sortSheetOpen = false
+        bottomOffset: MobileTheme.bottomInset(backend.hasTrack)
+        sideMargin: 10
+        cardRadius: 20
+        fillBottom: false
 
         Repeater {
             model: root.sortOptions

@@ -49,29 +49,35 @@ Item {
 
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: MobileTheme.screenPad
+            anchors.leftMargin: MobileTheme.screenPad - 6
             anchors.rightMargin: MobileTheme.screenPad
-            spacing: 12
+            spacing: 6
 
-            Rectangle {
-                Layout.preferredWidth: 32
-                Layout.preferredHeight: 32
+            AbstractButton {
+                id: avatarBtn
+                Layout.preferredWidth: 44
+                Layout.preferredHeight: 44
                 Layout.alignment: Qt.AlignVCenter
-                radius: 16
-                color: avatarArea.pressed ? MobileTheme.surfacePressed : MobileTheme.surface
+                padding: 0
+                focusPolicy: Qt.NoFocus
+                onClicked: root.openProfile()
+                background: Item {}
+                contentItem: Item {
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 32
+                        height: 32
+                        radius: 16
+                        color: avatarBtn.down ? MobileTheme.surfacePressed : MobileTheme.surface
 
-                Image {
-                    source: OTheme.icon("orpheus")
-                    sourceSize: Qt.size(48, 48)
-                    width: 22
-                    height: 22
-                    anchors.centerIn: parent
-                }
-
-                MouseArea {
-                    id: avatarArea
-                    anchors.fill: parent
-                    onClicked: root.openProfile()
+                        Image {
+                            source: OTheme.icon("orpheus")
+                            sourceSize: Qt.size(48, 48)
+                            width: 22
+                            height: 22
+                            anchors.centerIn: parent
+                        }
+                    }
                 }
             }
 

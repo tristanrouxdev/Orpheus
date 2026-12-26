@@ -2,9 +2,12 @@ import QtQuick
 import QtQuick.Layouts
 
 // Feuille modale coulissante du bas (scrim sombre, poignée tactile, fermeture par glissement).
+// Toujours piloter par show(), close(), toggle() ou openFor(...) : ne jamais lier « open: » de façon déclarative.
 Item {
     id: root
     property bool open: false
+    property bool ready: false
+    property bool showHandle: true
     property string title: ""
     property int bottomOffset: 0
     property int sideMargin: 0
@@ -13,6 +16,20 @@ Item {
     default property alias content: bodyCol.data
 
     signal closed()
+
+    Component.onCompleted: Qt.callLater(() => { ready = true })
+
+    function show() {
+        dragY = 0
+        open = true
+    }
+
+    function toggle() {
+        if (open)
+            close()
+        else
+            show()
+    }
 
     function close() {
         if (open) {
@@ -31,7 +48,7 @@ Item {
         anchors.fill: parent
         color: "#A8000000"
         opacity: root.open ? Math.max(0.0, 1.0 - root.dragY / Math.max(1, card.height)) : 0.0
-        Behavior on opacity { NumberAnimation { duration: 180 } }
+        Behavior on opacity { enabled: root.ready; NumberAnimation { duration: 180 } }
         MouseArea {
             anchors.fill: parent
             onClicked: root.close()
@@ -54,11 +71,11 @@ Item {
         transform: Translate {
             y: root.open ? root.dragY : Math.max(240, card.height + 24)
             Behavior on y {
-                enabled: !dragArea.dragging
+                enabled: root.ready && !dragArea.dragging
                 NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
             }
         }
-        Behavior on opacity { NumberAnimation { duration: 160 } }
+        Behavior on opacity { enabled: root.ready; NumberAnimation { duration: 160 } }
 
         // Bloque les clics pour ne pas fermer la feuille en touchant le fond de la carte.
         MouseArea { anchors.fill: parent }
@@ -69,12 +86,13 @@ Item {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.bottom: parent.bottom
-            anchors.topMargin: 10
+            anchors.topMargin: root.showHandle ? 10 : 14
             anchors.bottomMargin: root.fillBottom ? 16 : 10
             spacing: 8
 
             // Poignée de glissement vers le bas.
             Item {
+                visible: root.showHandle
                 Layout.fillWidth: true
                 Layout.preferredHeight: 16
                 Rectangle {

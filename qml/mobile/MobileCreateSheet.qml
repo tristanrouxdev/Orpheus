@@ -5,8 +5,9 @@ import QtQuick.Layouts
 // Feuille « + Créer » calquée sur la capture Spotify mobile (flottante juste au-dessus de la barre bas).
 MobileBottomSheet {
     id: root
+    showHandle: false
     bottomOffset: MobileTheme.navBarHeight + 10
-    sideMargin: 12
+    sideMargin: 10
     cardRadius: 22
     fillBottom: false
 
@@ -20,12 +21,13 @@ MobileBottomSheet {
         property string description: ""
         property string badge: ""
         Layout.fillWidth: true
-        implicitHeight: 68
+        implicitHeight: Math.max(66, optRow.implicitHeight + 18)
         leftPadding: 18
         rightPadding: 18
         focusPolicy: Qt.NoFocus
         background: Rectangle { color: opt.down ? "#22FFFFFF" : "transparent" }
         contentItem: RowLayout {
+            id: optRow
             spacing: 16
             Rectangle {
                 Layout.preferredWidth: 48
@@ -72,6 +74,8 @@ MobileBottomSheet {
                     text: opt.description
                     color: MobileTheme.textSecondary
                     font.pixelSize: 13
+                    wrapMode: Text.WordWrap
+                    maximumLineCount: 2
                     elide: Text.ElideRight
                     Layout.fillWidth: true
                 }

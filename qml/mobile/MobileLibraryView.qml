@@ -15,14 +15,8 @@ Item {
     property string sortKey: "order"        // "order" | "name" | "tracks" | "size"
     property bool gridMode: false
     property bool searchOpen: false
-    property bool sortSheetOpen: false
     property bool downloadsBannerOpen: false
     property string searchQuery: ""
-
-    onSortSheetOpenChanged: {
-        if (sortSheet.open !== sortSheetOpen)
-            sortSheet.open = sortSheetOpen
-    }
 
     readonly property var sortOptions: [
         { key: "order",  label: "Ordre" },
@@ -128,30 +122,35 @@ Item {
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 56
-                    Layout.leftMargin: 16
+                    Layout.leftMargin: 10
                     Layout.rightMargin: 16
-                    spacing: 8
+                    spacing: 4
 
                     AbstractButton {
                         id: avatarBtn
-                        Layout.preferredWidth: 32
-                        Layout.preferredHeight: 32
+                        Layout.preferredWidth: 44
+                        Layout.preferredHeight: 44
                         Layout.alignment: Qt.AlignVCenter
+                        padding: 0
                         focusPolicy: Qt.NoFocus
                         onClicked: root.openProfile()
-                        background: Rectangle {
-                            radius: 16
-                            color: avatarBtn.down ? MobileTheme.surfacePressed : MobileTheme.surface
-                            border.color: "#1FFFFFFF"
-                            border.width: 1
-                        }
+                        background: Item {}
                         contentItem: Item {
-                            Image {
+                            Rectangle {
                                 anchors.centerIn: parent
-                                width: 22
-                                height: 22
-                                source: OTheme.icon("orpheus")
-                                sourceSize: Qt.size(44, 44)
+                                width: 32
+                                height: 32
+                                radius: 16
+                                color: avatarBtn.down ? MobileTheme.surfacePressed : MobileTheme.surface
+                                border.color: "#1FFFFFFF"
+                                border.width: 1
+                                Image {
+                                    anchors.centerIn: parent
+                                    width: 22
+                                    height: 22
+                                    source: OTheme.icon("orpheus")
+                                    sourceSize: Qt.size(44, 44)
+                                }
                             }
                         }
                     }
@@ -494,7 +493,7 @@ Item {
                     implicitHeight: 36
                     implicitWidth: sortBtnRow.implicitWidth + 8
                     focusPolicy: Qt.NoFocus
-                    onClicked: root.sortSheetOpen = true
+                    onClicked: sortSheet.show()
                     background: Rectangle {
                         radius: 8
                         color: sortBtn.down ? "#18FFFFFF" : "transparent"
@@ -840,8 +839,10 @@ Item {
     MobileBottomSheet {
         id: sortSheet
         title: "Trier par"
-        onClosed: root.sortSheetOpen = false
-        onOpenChanged: if (root.sortSheetOpen !== open) root.sortSheetOpen = open
+        bottomOffset: MobileTheme.bottomInset(backend.hasTrack)
+        sideMargin: 10
+        cardRadius: 20
+        fillBottom: false
 
         Repeater {
             model: root.sortOptions
@@ -858,7 +859,7 @@ Item {
 
                 onClicked: {
                     root.sortKey = modelData.key
-                    root.sortSheetOpen = false
+                    sortSheet.close()
                 }
 
                 background: Rectangle {
