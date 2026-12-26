@@ -62,7 +62,7 @@ MobileBottomSheet {
                             id: badgeText
                             anchors.centerIn: parent
                             text: opt.badge
-                            color: MobileTheme.onAccent
+                            color: MobileTheme.accentText
                             font.pixelSize: 10
                             font.weight: Font.Bold
                         }

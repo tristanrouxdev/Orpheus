@@ -14,7 +14,7 @@ QtObject {
     readonly property color sheetIconBg: "#3F3F3F"
     readonly property color accent: "#1ED760"
     readonly property color accentPressed: "#19B24F"
-    readonly property color onAccent: "#000000"
+    readonly property color accentText: "#000000"
     readonly property color text: "#FFFFFF"
     readonly property color textSecondary: "#B3B3B3"
     readonly property color textMuted: "#7A7A7A"

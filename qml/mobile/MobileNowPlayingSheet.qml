@@ -1,0 +1,549 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// Lecteur plein écran Spotify mobile avec dégradé dynamique, swipe pochette et carte Paroles synchronisées.
+Item {
+    id: root
+    property bool open: false
+    property real dragY: 0
+    property bool dragging: false
+
+    signal closed()
+    signal openJam()
+    signal openLyrics()
+    signal openQueue()
+    signal openTrackActions()
+
+    function close() {
+        if (open) {
+            open = false
+            dragY = 0
+            closed()
+        }
+    }
+
+    readonly property string contextLabel: {
+        if (backend.jam.active)
+            return backend.jam.name || "Jam"
+        if (backend.playingPlaylistId > 0) {
+            const hit = backend.playlists.find(p => p.id === backend.playingPlaylistId)
+            if (hit)
+                return hit.name
+        }
+        return "Orpheus"
+    }
+
+    anchors.fill: parent
+    visible: open || slideT.y < height - 1
+
+    transform: Translate {
+        id: slideT
+        y: root.open ? root.dragY : root.height
+        Behavior on y {
+            enabled: !root.dragging
+            NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
+        }
+    }
+
+    // Bloque les taps derrière le lecteur plein écran.
+    MouseArea { anchors.fill: parent }
+
+    // Fond dégradé dynamique teinté par la pochette.
+    Rectangle {
+        anchors.fill: parent
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: backend.coverAccentColor }
+            GradientStop { position: 0.55; color: Qt.darker(backend.coverAccentColor, 2.2) }
+            GradientStop { position: 1.0; color: MobileTheme.bg }
+        }
+    }
+
+    Flickable {
+        id: scroll
+        anchors.fill: parent
+        contentWidth: width
+        contentHeight: bodyCol.implicitHeight + 36
+        flickableDirection: Flickable.VerticalFlick
+        boundsBehavior: Flickable.StopAtBounds
+        clip: true
+
+        ColumnLayout {
+            id: bodyCol
+            width: scroll.width
+            spacing: 18
+
+            // Barre supérieure (glissement vertical pour fermer)
+            Item {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 56
+                Layout.topMargin: 8
+
+                MouseArea {
+                    anchors.fill: parent
+                    property real startY: 0
+                    onPressed: (mouse) => { startY = mouse.y; root.dragging = true }
+                    onPositionChanged: (mouse) => {
+                        const dy = mouse.y - startY
+                        root.dragY = dy > 0 ? dy : 0
+                    }
+                    onReleased: {
+                        root.dragging = false
+                        if (root.dragY > 90)
+                            root.close()
+                        else
+                            root.dragY = 0
+                    }
+                    onCanceled: { root.dragging = false; root.dragY = 0 }
+                }
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 8
+                    spacing: 8
+
+                    IconButton {
+                        iconName: "chevron-down"
+                        iconSize: 24
+                        color: MobileTheme.text
+                        implicitWidth: 44
+                        implicitHeight: 44
+                        onClicked: root.close()
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+                        Text {
+                            text: backend.jam.active ? "JAM EN COURS" : "EN LECTURE"
+                            color: "#CCFFFFFF"
+                            font.pixelSize: 10
+                            font.letterSpacing: 1
+                            font.weight: Font.Medium
+                            horizontalAlignment: Text.AlignHCenter
+                            Layout.fillWidth: true
+                        }
+                        Text {
+                            text: root.contextLabel
+                            color: MobileTheme.text
+                            font.pixelSize: 13
+                            font.weight: Font.Bold
+                            elide: Text.ElideRight
+                            horizontalAlignment: Text.AlignHCenter
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    IconButton {
+                        iconName: "more-vert"
+                        iconSize: 22
+                        color: MobileTheme.text
+                        implicitWidth: 44
+                        implicitHeight: 44
+                        onClicked: root.openTrackActions()
+                    }
+                }
+            }
+
+            // Grande pochette carrée avec swipe piste suivante / précédente
+            Item {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(scroll.width - 48, 340)
+                Layout.topMargin: 12
+                Layout.bottomMargin: 8
+
+                MobileCoverArt {
+                    id: bigCover
+                    anchors.centerIn: parent
+                    size: Math.min(scroll.width - 48, 340)
+                    radius: 10
+                    cover: backend.cover
+                }
+
+                MouseArea {
+                    anchors.fill: bigCover
+                    property real startX: 0
+                    onPressed: (mouse) => { startX = mouse.x }
+                    onReleased: (mouse) => {
+                        const dx = mouse.x - startX
+                        if (dx <= -56)
+                            backend.next()
+                        else if (dx >= 56)
+                            backend.prev()
+                    }
+                }
+            }
+
+            // Titre, artiste, qualité et bouton +
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 24
+                Layout.rightMargin: 20
+                spacing: 12
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 3
+                    Text {
+                        text: backend.hasTrack ? backend.title : "Rien en lecture"
+                        color: MobileTheme.text
+                        font.pixelSize: 21
+                        font.weight: Font.Bold
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                    Text {
+                        text: backend.artist + (backend.album !== "" ? " • " + backend.album : "")
+                        color: "#CCFFFFFF"
+                        font.pixelSize: 15
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                    Text {
+                        visible: text !== ""
+                        text: backend.jam.active ? "Jam · " + backend.jam.statusText
+                              : backend.status !== "" ? backend.status + (backend.cacheProgress > 0 ? " " + Math.round(backend.cacheProgress) + " %" : "")
+                              : backend.quality !== "" ? backend.quality + " · Local"
+                              : backend.source === "local" ? "En local"
+                              : backend.source === "stream" ? "Streaming" : ""
+                        color: backend.jam.active || backend.source === "local" ? MobileTheme.accent : MobileTheme.warn
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                }
+
+                IconButton {
+                    iconName: "plus-circle"
+                    iconSize: 26
+                    color: MobileTheme.text
+                    implicitWidth: 44
+                    implicitHeight: 44
+                    onClicked: root.openTrackActions()
+                }
+            }
+
+            // Barre de progression interactive
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 24
+                Layout.rightMargin: 24
+                spacing: 2
+
+                Slider {
+                    id: seek
+                    Layout.fillWidth: true
+                    from: 0
+                    to: Math.max(1, backend.duration)
+                    enabled: backend.source !== ""
+                    leftPadding: 0
+                    rightPadding: 0
+                    Binding on value { value: backend.position; when: !seek.pressed }
+                    onPressedChanged: if (!pressed) backend.seek(value)
+
+                    background: Rectangle {
+                        x: seek.leftPadding
+                        y: seek.topPadding + seek.availableHeight / 2 - height / 2
+                        width: seek.availableWidth
+                        height: 4
+                        radius: 2
+                        color: "#44FFFFFF"
+                        Rectangle {
+                            width: seek.visualPosition * parent.width
+                            height: parent.height
+                            radius: 2
+                            color: MobileTheme.text
+                        }
+                    }
+                    handle: Rectangle {
+                        x: seek.leftPadding + seek.visualPosition * (seek.availableWidth - width)
+                        y: seek.topPadding + seek.availableHeight / 2 - height / 2
+                        width: 12
+                        height: 12
+                        radius: 6
+                        color: MobileTheme.text
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        text: MobileTheme.fmtTime(seek.pressed ? seek.value : backend.position)
+                        color: "#CCFFFFFF"
+                        font.pixelSize: 12
+                    }
+                    Item { Layout.fillWidth: true }
+                    Text {
+                        text: MobileTheme.fmtTime(backend.duration)
+                        color: "#CCFFFFFF"
+                        font.pixelSize: 12
+                    }
+                }
+            }
+
+            // Contrôles de lecture principaux (Aléatoire · Précédent · Play blanc 64 px · Suivant · Répéter)
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 20
+                Layout.rightMargin: 20
+                spacing: 4
+
+                // Aléatoire
+                Item {
+                    Layout.preferredWidth: 44
+                    Layout.preferredHeight: 48
+                    opacity: backend.jam.active ? 0.3 : 1.0
+                    IconButton {
+                        anchors.centerIn: parent
+                        iconName: "shuffle"
+                        iconSize: 22
+                        color: backend.shuffle ? MobileTheme.accent : MobileTheme.text
+                        enabled: !backend.jam.active
+                        onClicked: backend.toggleShuffle()
+                    }
+                    Rectangle {
+                        visible: backend.shuffle && !backend.jam.active
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 2
+                        width: 4; height: 4; radius: 2
+                        color: MobileTheme.accent
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                IconButton {
+                    iconName: "prev"
+                    iconSize: 30
+                    color: MobileTheme.text
+                    implicitWidth: 52
+                    implicitHeight: 52
+                    onClicked: backend.prev()
+                }
+
+                Item { Layout.fillWidth: true }
+
+                AbstractButton {
+                    id: mainPlayBtn
+                    Layout.preferredWidth: 64
+                    Layout.preferredHeight: 64
+                    focusPolicy: Qt.NoFocus
+                    onClicked: backend.togglePlay()
+                    background: Rectangle {
+                        radius: 32
+                        color: mainPlayBtn.down ? "#E0E0E0" : MobileTheme.text
+                    }
+                    contentItem: Item {
+                        Icon {
+                            anchors.centerIn: parent
+                            visible: !backend.loading
+                            iconName: backend.paused ? "play" : "pause"
+                            size: 26
+                            color: MobileTheme.accentText
+                        }
+                        Icon {
+                            id: bigSpin
+                            anchors.centerIn: parent
+                            visible: backend.loading
+                            iconName: "loader"
+                            size: 26
+                            color: MobileTheme.accentText
+                            RotationAnimator on rotation {
+                                running: bigSpin.visible
+                                from: 0; to: 360; duration: 900; loops: Animation.Infinite
+                            }
+                        }
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                IconButton {
+                    iconName: "next"
+                    iconSize: 30
+                    color: MobileTheme.text
+                    implicitWidth: 52
+                    implicitHeight: 52
+                    onClicked: backend.next()
+                }
+
+                Item { Layout.fillWidth: true }
+
+                // Répéter
+                Item {
+                    Layout.preferredWidth: 44
+                    Layout.preferredHeight: 48
+                    opacity: backend.jam.active ? 0.3 : 1.0
+                    IconButton {
+                        anchors.centerIn: parent
+                        iconName: backend.repeat === 2 ? "repeat-one" : "repeat"
+                        iconSize: 22
+                        color: backend.repeat !== 0 ? MobileTheme.accent : MobileTheme.text
+                        enabled: !backend.jam.active
+                        onClicked: backend.cycleRepeat()
+                    }
+                    Rectangle {
+                        visible: backend.repeat !== 0 && !backend.jam.active
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 2
+                        width: 4; height: 4; radius: 2
+                        color: MobileTheme.accent
+                    }
+                }
+            }
+
+            // Barre utilitaire (Jam · Paroles · File d'attente)
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 24
+                Layout.rightMargin: 24
+
+                IconButton {
+                    iconName: "devices"
+                    iconSize: 21
+                    color: backend.jam.active ? MobileTheme.accent : MobileTheme.text
+                    implicitWidth: 44
+                    implicitHeight: 44
+                    onClicked: { root.close(); root.openJam() }
+                }
+                Item { Layout.fillWidth: true }
+                IconButton {
+                    iconName: "lyrics"
+                    iconSize: 21
+                    color: backend.lyricsStatus === "synced" || backend.lyricsStatus === "plain" ? MobileTheme.accent : MobileTheme.text
+                    implicitWidth: 44
+                    implicitHeight: 44
+                    onClicked: { root.close(); root.openLyrics() }
+                }
+                Item { Layout.fillWidth: true }
+                IconButton {
+                    iconName: "queue"
+                    iconSize: 21
+                    color: MobileTheme.text
+                    implicitWidth: 44
+                    implicitHeight: 44
+                    onClicked: { root.close(); root.openQueue() }
+                }
+            }
+
+            // Carte Paroles synchronisées (sous les contrôles, comme Spotify mobile)
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: 16
+                Layout.rightMargin: 16
+                Layout.topMargin: 8
+                implicitHeight: lyricsCol.implicitHeight + 32
+                radius: 14
+                color: Qt.lighter(backend.coverAccentColor, 1.38)
+
+                ColumnLayout {
+                    id: lyricsCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 16
+                    spacing: 12
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            text: "Paroles"
+                            color: MobileTheme.text
+                            font.pixelSize: 16
+                            font.weight: Font.Bold
+                            Layout.fillWidth: true
+                        }
+                        Rectangle {
+                            color: "#33000000"
+                            radius: 14
+                            implicitWidth: expandLbl.implicitWidth + 20
+                            implicitHeight: 28
+                            Text {
+                                id: expandLbl
+                                anchors.centerIn: parent
+                                text: "Agrandir"
+                                color: MobileTheme.text
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: { root.close(); root.openLyrics() }
+                            }
+                        }
+                    }
+
+                    // Paroles synchronisées (fenêtre autour de la ligne active)
+                    ColumnLayout {
+                        visible: backend.lyricsStatus === "synced"
+                        Layout.fillWidth: true
+                        spacing: 10
+                        readonly property int curIdx: Math.max(0, backend.lyricsIndex)
+                        readonly property int winStart: Math.max(0, curIdx - 1)
+                        readonly property var visibleLines: {
+                            const all = backend.lyricsLines || []
+                            const out = []
+                            for (let i = winStart; i < Math.min(all.length, winStart + 5); ++i)
+                                out.push({ idx: i, text: all[i].text, time: all[i].time })
+                            return out
+                        }
+                        Repeater {
+                            model: parent.visibleLines
+                            delegate: Text {
+                                required property var modelData
+                                readonly property bool active: modelData.idx === backend.lyricsIndex
+                                text: modelData.text !== "" ? modelData.text : "♪"
+                                color: active ? MobileTheme.text : "#AAFFFFFF"
+                                font.pixelSize: active ? 19 : 16
+                                font.weight: Font.Bold
+                                wrapMode: Text.WordWrap
+                                Layout.fillWidth: true
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onClicked: backend.seek(modelData.time)
+                                }
+                            }
+                        }
+                    }
+
+                    // Paroles non synchronisées (extrait)
+                    Text {
+                        visible: backend.lyricsStatus === "plain"
+                        text: {
+                            const lines = (backend.lyricsPlain || "").split("\n")
+                            return lines.slice(0, 8).join("\n")
+                        }
+                        color: "#EEFFFFFF"
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
+                        lineHeight: 1.3
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+
+                    RowLayout {
+                        visible: backend.lyricsStatus === "loading"
+                        spacing: 10
+                        Spinner { size: 16 }
+                        Text { text: "Chargement des paroles…"; color: "#CCFFFFFF"; font.pixelSize: 14 }
+                    }
+
+                    Text {
+                        visible: backend.lyricsStatus !== "synced" && backend.lyricsStatus !== "plain" && backend.lyricsStatus !== "loading"
+                        text: backend.lyricsStatus === "instrumental"
+                              ? "Morceau instrumental."
+                              : "Paroles indisponibles pour ce morceau."
+                        color: "#BBFFFFFF"
+                        font.pixelSize: 14
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                }
+            }
+        }
+    }
+}

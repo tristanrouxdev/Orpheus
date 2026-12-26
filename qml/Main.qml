@@ -4,27 +4,27 @@ import QtQuick.Layouts
 
 ApplicationWindow {
     id: win
-    width: 1280
-    height: 820
+    width: OTheme.mobile ? 412 : 1280
+    height: OTheme.mobile ? 915 : 820
     minimumWidth: OTheme.mobile ? 0 : 720
     minimumHeight: OTheme.mobile ? 0 : 540
     visible: true
     title: backend.hasTrack ? backend.title + " — Orpheus" : "Orpheus"
-    color: OTheme.bg
+    color: OTheme.mobile ? MobileTheme.bg : OTheme.bg
     font.family: OTheme.font
     font.pixelSize: 14
 
     // Palette sombre pour les contrôles standard (menus, info-bulles, listes déroulantes).
     palette {
-        window: OTheme.panel2
+        window: OTheme.mobile ? MobileTheme.sheetBg : OTheme.panel2
         windowText: OTheme.text
-        base: OTheme.panel2
-        alternateBase: OTheme.panel
+        base: OTheme.mobile ? MobileTheme.sheetBg : OTheme.panel2
+        alternateBase: OTheme.mobile ? MobileTheme.bg : OTheme.panel
         text: OTheme.text
-        button: OTheme.panel2
+        button: OTheme.mobile ? MobileTheme.pill : OTheme.panel2
         buttonText: OTheme.text
-        highlight: OTheme.accentStrong
-        highlightedText: "white"
+        highlight: OTheme.mobile ? MobileTheme.accent : OTheme.accentStrong
+        highlightedText: OTheme.mobile ? MobileTheme.accentText : "white"
         toolTipBase: "#2a2a38"
         toolTipText: OTheme.text
         mid: OTheme.border
@@ -48,6 +48,10 @@ ApplicationWindow {
     }
 
     function navigate(v, id) {
+        if (OTheme.mobile && mobileShell.item) {
+            mobileShell.item.navigate(v, id)
+            return
+        }
         if (v === "lyrics" && view !== "lyrics") {
             previousView = view
             previousPlaylistId = playlistId
@@ -56,15 +60,13 @@ ApplicationWindow {
             backend.openPlaylist(id)
         playlistId = id
         view = v
-        if (drawer.item)
-            drawer.item.close()
-        // Sur téléphone, pas de clavier qui s'ouvre tout seul.
+        // Sur PC, redonne le focus au champ de recherche.
         if (v === "search" && !OTheme.mobile)
             Qt.callLater(searchView.focusSearch)
     }
 
-    // Android, bouton Retour : ferme le tiroir, revient à la recherche, puis passe en
-    // arrière-plan si la musique joue (quitter l'arrêterait).
+    // Android, bouton Retour : ferme dialogues → feuilles → lecteur → sous-vue → onglet non-Accueil,
+    // puis passe en arrière-plan si la musique joue (quitter l'arrêterait).
     onClosing: (close) => {
         if (!OTheme.mobile)
             return
@@ -77,49 +79,20 @@ ApplicationWindow {
         } else if (deleteDialog.opened) {
             close.accepted = false
             deleteDialog.reject()
-        } else if (drawer.item && drawer.item.opened) {
+        } else if (mobileShell.item && mobileShell.item.handleBack()) {
             close.accepted = false
-            drawer.item.close()
-        } else if (view !== "search") {
-            close.accepted = false
-            navigate("search", 0)
         } else if (backend.hasTrack && !backend.paused) {
             close.accepted = false
             backend.moveTaskToBack()
         }
     }
 
-    // ---------- Téléphone : barre du haut et tiroir ----------
-    header: ToolBar {
-        visible: OTheme.mobile
-        height: visible ? 52 : 0
-        background: Rectangle { color: OTheme.panel }
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: 4
-            anchors.rightMargin: 12
-            spacing: 6
-            IconButton { iconName: "menu"; iconSize: 22; tip: "Menu"; onClicked: drawer.item.open() }
-            Image { source: OTheme.icon("orpheus"); sourceSize: Qt.size(48, 48)
-                    Layout.preferredWidth: 24; Layout.preferredHeight: 24 }
-            Text { text: "Orpheus"; color: OTheme.text; font.pixelSize: 18; font.weight: Font.DemiBold; Layout.fillWidth: true }
-        }
-    }
+    // ---------- Téléphone : coque Spotify mobile ----------
     Loader {
-        id: drawer
+        id: mobileShell
+        anchors.fill: parent
         active: OTheme.mobile
-        sourceComponent: Drawer {
-            width: Math.min(300, win.width * 0.85)
-            height: win.height
-            background: Rectangle { color: OTheme.panel }
-            Sidebar {
-                anchors.fill: parent
-                view: win.view
-                playlistId: win.playlistId
-                onNavigate: (v, id) => win.navigate(v, id)
-                onNewPlaylist: { drawer.item.close(); win.askNewPlaylist("", -1) }
-            }
-        }
+        source: "MobileShell.qml"
     }
 
     // ---------- Dialogues ----------
@@ -162,7 +135,7 @@ ApplicationWindow {
         width: Math.min(380, win.width - 32)
         standardButtons: Dialog.Ok | Dialog.Cancel
         onOpened: nameField.forceActiveFocus()
-        background: Rectangle { radius: 12; color: OTheme.panel2; border.color: OTheme.border }
+        background: Rectangle { radius: 12; color: OTheme.mobile ? MobileTheme.sheetBg : OTheme.panel2; border.color: OTheme.border }
         header: Text { text: nameDialog.title; color: OTheme.text; font.pixelSize: 17; font.weight: Font.DemiBold; padding: 18; bottomPadding: 0 }
         TextField {
             id: nameField
@@ -193,7 +166,7 @@ ApplicationWindow {
         modal: true
         width: Math.min(400, win.width - 32)
         standardButtons: Dialog.Yes | Dialog.No
-        background: Rectangle { radius: 12; color: OTheme.panel2; border.color: OTheme.border }
+        background: Rectangle { radius: 12; color: OTheme.mobile ? MobileTheme.sheetBg : OTheme.panel2; border.color: OTheme.border }
         header: Text { text: "Supprimer la playlist ?"; color: OTheme.text; font.pixelSize: 17; font.weight: Font.DemiBold; padding: 18; bottomPadding: 0 }
         Text {
             width: parent.width
@@ -201,7 +174,7 @@ ApplicationWindow {
             color: OTheme.muted
             wrapMode: Text.WordWrap
         }
-        onAccepted: { backend.deletePlaylist(playlistId); win.navigate("search", 0) }
+        onAccepted: { backend.deletePlaylist(playlistId); win.navigate(OTheme.mobile ? "library" : "search", 0) }
     }
 
     Dialog {
@@ -249,7 +222,7 @@ ApplicationWindow {
         modal: true
         width: Math.min(540, win.width - 32)
         standardButtons: Dialog.Ok | Dialog.Cancel
-        background: Rectangle { radius: 12; color: OTheme.panel2; border.color: OTheme.border }
+        background: Rectangle { radius: 12; color: OTheme.mobile ? MobileTheme.sheetBg : OTheme.panel2; border.color: OTheme.border }
         header: ColumnLayout {
             spacing: 2
             Text {
@@ -347,59 +320,64 @@ ApplicationWindow {
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.cycleRepeat() }
     Shortcut { sequence: "L"; enabled: !win.typing; onActivated: win.toggleLyrics() }
 
-    // ---------- Disposition ----------
-    RowLayout {
+    // ---------- Disposition (ordinateur uniquement) ----------
+    Item {
         anchors.fill: parent
-        anchors.bottomMargin: player.height
-        spacing: 0
+        visible: !OTheme.mobile
+        enabled: !OTheme.mobile
 
-        Sidebar {
-            visible: !OTheme.mobile
-            Layout.preferredWidth: win.width < 920 ? 210 : 250
-            Layout.fillHeight: true
-            view: win.view
-            playlistId: win.playlistId
-            onNavigate: (v, id) => win.navigate(v, id)
-            onNewPlaylist: win.askNewPlaylist("", -1)
-        }
+        RowLayout {
+            anchors.fill: parent
+            anchors.bottomMargin: player.height
+            spacing: 0
 
-        StackLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.margins: OTheme.mobile ? 12 : (win.width < 920 ? 18 : 28)
-            Layout.bottomMargin: 8
-            currentIndex: ["search", "playlist", "queue", "import", "settings", "lyrics", "stats", "jam", "updates"].indexOf(win.view)
-
-            SearchView { id: searchView }
-            PlaylistView { id: playlistView }
-            QueueView {}
-            ImportView {
-                onOpenSettings: win.navigate("settings", 0)
-                onOpenPlaylist: (id) => win.navigate("playlist", id)
+            Sidebar {
+                Layout.preferredWidth: win.width < 920 ? 210 : 250
+                Layout.fillHeight: true
+                view: win.view
+                playlistId: win.playlistId
+                onNavigate: (v, id) => win.navigate(v, id)
+                onNewPlaylist: win.askNewPlaylist("", -1)
             }
-            SettingsView {}
-            LyricsView {}
-            StatsView {}
-            JamView {}
-            UpdatesView {}
-        }
-    }
 
-    PlayerBar {
-        id: player
-        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-        height: OTheme.mobile ? 112 : 92
-        lyricsOpen: win.view === "lyrics"
-        onToggleLyrics: win.toggleLyrics()
+            StackLayout {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.margins: win.width < 920 ? 18 : 28
+                Layout.bottomMargin: 8
+                currentIndex: ["search", "playlist", "queue", "import", "settings", "lyrics", "stats", "jam", "updates"].indexOf(win.view)
+
+                SearchView { id: searchView }
+                PlaylistView { id: playlistView }
+                QueueView {}
+                ImportView {
+                    onOpenSettings: win.navigate("settings", 0)
+                    onOpenPlaylist: (id) => win.navigate("playlist", id)
+                }
+                SettingsView {}
+                LyricsView {}
+                StatsView {}
+                JamView {}
+                UpdatesView {}
+            }
+        }
+
+        PlayerBar {
+            id: player
+            anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+            height: 92
+            lyricsOpen: win.view === "lyrics"
+            onToggleLyrics: win.toggleLyrics()
+        }
     }
 
     Toasts {
         id: toasts
         anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: player.top
-        anchors.bottomMargin: 16
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: OTheme.mobile ? MobileTheme.bottomInset(backend.hasTrack) + 8 : player.height + 16
         width: parent.width
-        z: 10
+        z: 50
     }
 
     Connections {

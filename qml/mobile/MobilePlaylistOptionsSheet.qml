@@ -77,7 +77,7 @@ MobileBottomSheet {
                 Layout.fillWidth: true
             }
             Text {
-                text: (root.playlistObj.trackCount || 0) + " titres • "
+                text: (root.playlistObj.trackCount || 0) + ((root.playlistObj.trackCount || 0) > 1 ? " titres • " : " titre • ")
                       + (root.playlistObj.readyCount || 0) + " en local • "
                       + (root.playlistObj.diskSizeText || "0 octet")
                 color: MobileTheme.textSecondary
