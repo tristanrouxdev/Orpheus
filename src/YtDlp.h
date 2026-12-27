@@ -2,7 +2,12 @@
 
 #include <QObject>
 #include <QPointer>
+#ifndef Q_OS_IOS
 #include <QProcess>
+#else
+class InnerTube;
+class QNetworkAccessManager;
+#endif
 #include <functional>
 #include <optional>
 
@@ -25,6 +30,7 @@ public:
     };
 
     using TracksCb = std::function<void(QList<Track>, QString error)>;
+    using CancelFn = std::function<void()>;
 
     explicit YtDlp(const QString &managedDir, QObject *parent = nullptr);
 
@@ -51,9 +57,9 @@ public:
     void playlist(const QString &url, std::function<void(QString title, QList<Track>, QString error)> cb);
     void accountPlaylists(std::function<void(QList<RemotePlaylist>, QString error)> cb);
     void resolveStream(const QString &ytId, std::function<void(QString url, QString userAgent, QString error)> cb);
-    // Renvoie le processus pour permettre l'annulation.
-    QProcess *download(const QString &ytId, const QString &libraryDir, const QString &coversDir,
-                       std::function<void(double)> progress, std::function<void(DownloadResult, QString error)> done);
+    // Renvoie une fonction d'annulation du téléchargement (vide si lancement impossible).
+    CancelFn download(const QString &ytId, const QString &libraryDir, const QString &coversDir,
+                      std::function<void(double)> progress, std::function<void(DownloadResult, QString error)> done);
     // Installe/met à jour une copie de yt-dlp gérée par Orpheus (toujours récente).
     void updateManaged(std::function<void(QString message, bool ok)> cb);
     // Valeur d'un cookie du navigateur (ex. « sp_dc » de spotify.com). yt-dlp sait lire et
@@ -69,8 +75,10 @@ signals:
 
 private:
     QStringList baseArgs() const;
+#ifndef Q_OS_IOS
     // Lance yt-dlp (`bin`) ; sous Android, par le Python embarqué (AndroidBridge).
     void startProcess(QProcess *p, const QString &bin, const QStringList &args) const;
+#endif
     // Désactive les cookies si l'erreur vient de leur lecture ; true si c'est le cas.
     bool dropBrokenCookies(const QString &stderrText);
     void runJson(const QStringList &args, int timeoutMs, std::function<void(QJsonDocument, QString)> cb, bool retry = true);
@@ -82,6 +90,10 @@ private:
     QString m_jsRuntime;  // « deno:/chemin » ou « node:/chemin »
     QString m_cookiesBrowser;
     bool m_cookiesBroken = false;
+#ifdef Q_OS_IOS
+    InnerTube *m_innerTube = nullptr;
+    QNetworkAccessManager *m_dlNet = nullptr;
+#endif
 #ifdef Q_OS_ANDROID
     bool m_androidReady = false;  // Python et yt-dlp décompressés (youtubedl-android)
     bool m_androidInit = true;    // décompression en cours : les demandes attendent dans m_waiting

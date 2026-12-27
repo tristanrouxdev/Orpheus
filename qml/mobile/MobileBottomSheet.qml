@@ -63,7 +63,8 @@ Item {
         anchors.rightMargin: root.sideMargin
         anchors.bottom: parent.bottom
         anchors.bottomMargin: root.bottomOffset
-        implicitHeight: Math.min(root.height - root.bottomOffset - 48, sheetContent.implicitHeight + (root.fillBottom ? 24 : 18))
+        implicitHeight: Math.min(root.height - root.bottomOffset - backend.safeTop - 24,
+                                 sheetContent.implicitHeight + (root.fillBottom ? 24 : 18) + (root.bottomOffset === 0 ? backend.safeBottom : 0))
         height: implicitHeight
         radius: root.cardRadius
         color: MobileTheme.sheetBg
@@ -77,7 +78,7 @@ Item {
         }
         Behavior on opacity { enabled: root.ready; NumberAnimation { duration: 160 } }
 
-        // Bloque les clics pour ne pas fermer la feuille en touchant le fond de la carte.
+        // Bloque les clics pour ne pas fermer la feuille en touchant son fond de la carte.
         MouseArea { anchors.fill: parent }
 
         ColumnLayout {
@@ -87,7 +88,7 @@ Item {
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             anchors.topMargin: root.showHandle ? 10 : 14
-            anchors.bottomMargin: root.fillBottom ? 16 : 10
+            anchors.bottomMargin: (root.fillBottom ? 16 : 10) + (root.bottomOffset === 0 ? backend.safeBottom : 0)
             spacing: 8
 
             // Poignée de glissement vers le bas.

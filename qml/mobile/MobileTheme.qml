@@ -37,8 +37,9 @@ QtObject {
     readonly property int screenPad: 16
     readonly property int chipHeight: 32
 
-    function bottomInset(hasTrack) {
-        return navBarHeight + (hasTrack ? miniPlayerHeight + miniPlayerGap + 12 : 12)
+    function bottomInset(hasTrack, safeBottom) {
+        const sb = safeBottom || 0
+        return navBarHeight + sb + (hasTrack ? miniPlayerHeight + miniPlayerGap + 12 : 12)
     }
 
     function fmtTime(seconds) {

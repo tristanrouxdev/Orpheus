@@ -20,6 +20,7 @@ on:
       - 'CMakeLists.txt'
       - 'packaging/**'
       - 'android/**'
+      - 'ios/**'
       - '.github/workflows/installers.yml'
   workflow_dispatch:
 
@@ -489,10 +490,127 @@ jobs:
               --repo "$GH_REPO" --target "$full_sha" --prerelease --title "$title" --notes "$notes"
           fi
 
+  ios:
+    name: iPhone / iOS arm64 (.ipa)
+    runs-on: macos-15
+    env:
+      QT_VERSION: 6.8.3
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Version
+        id: version
+        run: echo "version=$(sed -n 's/^project(orpheus VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)" >> "$GITHUB_OUTPUT"
+
+      - name: Qt ${{ env.QT_VERSION }} (hôte macOS + iOS)
+        run: |
+          pip3 install -q --break-system-packages aqtinstall==3.3.0
+          aqt install-qt mac desktop "$QT_VERSION" clang_64 -O "$RUNNER_TEMP/Qt"
+          aqt install-qt mac ios "$QT_VERSION" ios -m qtmultimedia -O "$RUNNER_TEMP/Qt"
+          ls -la "$RUNNER_TEMP/Qt/$QT_VERSION"
+
+      - name: Compilation (.app non signé)
+        env:
+          V: ${{ steps.version.outputs.version }}
+        run: |
+          BUILD_TIME="$(date -u +%s)"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          echo "BUILD_TIME=$BUILD_TIME" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=$SHORT_SHA" >> "$GITHUB_ENV"
+          QT_HOST="$RUNNER_TEMP/Qt/$QT_VERSION/macos"
+          if [ ! -d "$QT_HOST" ]; then
+            QT_HOST="$RUNNER_TEMP/Qt/$QT_VERSION/clang_64"
+          fi
+          ORPHEUS_BUILD_TIME="$BUILD_TIME" "$RUNNER_TEMP/Qt/$QT_VERSION/ios/bin/qt-cmake" \
+            -S . -B build-ios -G Xcode -Wno-dev \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+            -DQT_HOST_PATH="$QT_HOST"
+          cmake --build build-ios --config Release -- \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+          APP="$(find build-ios -name 'Orpheus.app' -type d | head -1)"
+          test -n "$APP" || { echo "::error::Orpheus.app introuvable"; exit 1; }
+          echo "APP=$APP" >> "$GITHUB_ENV"
+          plutil -lint "$APP/Info.plist"
+          lipo -info "$APP/Orpheus"
+
+      - name: Empaquetage (.ipa + manifeste)
+        env:
+          V: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p dist Payload
+          cp -R "$APP" Payload/Orpheus.app
+          zip -qry "dist/Orpheus-$V-ios-arm64.ipa" Payload
+          rm -rf Payload
+          NOTES="$(git log -n 5 --pretty=format:'- %s (%h)')"
+          python3 - "$V" "$SHORT_SHA" "$GITHUB_SHA" "$BUILD_TIME" "$GITHUB_RUN_NUMBER" "$GITHUB_REPOSITORY" "$NOTES" "dist/Orpheus-$V-ios-arm64.ipa" <<'PY'
+          import datetime, json, os, sys
+          ver, short_sha, full_sha, build_time, run_num, repo, notes, ipa_path = sys.argv[1:]
+          manifest = {
+              "version": ver,
+              "commit": short_sha,
+              "fullCommit": full_sha,
+              "buildTime": int(build_time),
+              "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "ipaUrl": f"https://github.com/{repo}/releases/download/latest-master/Orpheus-ios-arm64.ipa",
+              "ipaSize": os.path.getsize(ipa_path),
+              "releaseUrl": f"https://github.com/{repo}/releases/tag/latest-master",
+              "notes": notes,
+          }
+          with open("dist/update-ios.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, ensure_ascii=False, indent=2)
+          PY
+          cat dist/update-ios.json
+          ls -lh dist
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: orpheus-ios
+          path: |
+            dist/*.ipa
+            dist/update-ios.json
+          if-no-files-found: error
+
+  rolling-ios:
+    name: iOS — publication release glissante (latest-master)
+    if: (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: orpheus-ios
+          path: dist
+      - name: Publication de l'IPA sur latest-master
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ipa="$(ls dist/Orpheus-*-ios-arm64.ipa | head -1)"
+          cp "$ipa" dist/Orpheus-ios-arm64.ipa
+          ver="$(python3 -c 'import json; d=json.load(open("dist/update-ios.json")); print(d["version"])')"
+          sha="$(python3 -c 'import json; d=json.load(open("dist/update-ios.json")); print(d["commit"])')"
+          full_sha="$(python3 -c 'import json; d=json.load(open("dist/update-ios.json")); print(d["fullCommit"])')"
+          notes="$(python3 -c 'import json; d=json.load(open("dist/update-ios.json")); print(d["notes"])')"
+          title="Orpheus ${ver} (master · ${sha})"
+          if gh release view latest-master --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload latest-master dist/Orpheus-ios-arm64.ipa dist/update-ios.json --repo "$GH_REPO" --clobber
+          else
+            gh release create latest-master dist/Orpheus-ios-arm64.ipa dist/update-ios.json \
+              --repo "$GH_REPO" --target "$full_sha" --prerelease --title "$title" --notes "$notes"
+          fi
+
   release:
     name: Ajout à la release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, macos, linux-test, android-test]
+    needs: [windows, macos, linux-test, android-test, ios]
     runs-on: ubuntu-latest
     permissions:
       contents: write

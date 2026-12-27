@@ -113,6 +113,11 @@ class Backend : public QObject {
     Q_PROPERTY(JamController *jam READ jam CONSTANT)
     // Mises à jour (releases GitHub).
     Q_PROPERTY(UpdateChecker *updates READ updates CONSTANT)
+    // Marges de sécurité (encoche / Dynamic Island / barre d'accueil iPhone ; 0 hors iOS).
+    Q_PROPERTY(int safeTop READ safeTop NOTIFY safeAreaChanged)
+    Q_PROPERTY(int safeBottom READ safeBottom NOTIFY safeAreaChanged)
+    Q_PROPERTY(int safeLeft READ safeLeft NOTIFY safeAreaChanged)
+    Q_PROPERTY(int safeRight READ safeRight NOTIFY safeAreaChanged)
     Q_PROPERTY(QVariantMap stats READ stats NOTIFY statsChanged)
     Q_PROPERTY(QVariantList statsArtists READ statsArtists NOTIFY statsChanged)
 
@@ -194,6 +199,10 @@ public:
     CollabService *collab() const { return m_collab; }
     JamController *jam() const { return m_jam; }
     UpdateChecker *updates() const { return m_updates; }
+    int safeTop() const { return m_safeTop; }
+    int safeBottom() const { return m_safeBottom; }
+    int safeLeft() const { return m_safeLeft; }
+    int safeRight() const { return m_safeRight; }
     QVariantMap stats() const { return m_stats; }
     QVariantList statsArtists() const { return m_statsArtists; }
 
@@ -289,6 +298,7 @@ public:
     Q_INVOKABLE void copyText(const QString &text);
     // Android, bouton Retour pendant la lecture : arrière-plan au lieu de quitter.
     Q_INVOKABLE void moveTaskToBack();
+    Q_INVOKABLE void refreshSafeArea();
 
 signals:
     void playlistsChanged();
@@ -309,6 +319,7 @@ signals:
     void stylesCatalogChanged();
     void stylesStatusChanged();
     void localScanChanged();
+    void safeAreaChanged();
     void toast(const QString &message, bool error);
 
 private:
@@ -378,6 +389,10 @@ private:
     bool m_localScanning = false;
     bool m_waitingAudioPerm = false;
     bool m_waitingAudioPermUser = false;
+    int m_safeTop = 0;
+    int m_safeBottom = 0;
+    int m_safeLeft = 0;
+    int m_safeRight = 0;
     QString m_ytdlpVersion;
     // Statistiques
     int m_statsDays = 30;

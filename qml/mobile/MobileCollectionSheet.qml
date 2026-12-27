@@ -6,7 +6,7 @@ import QtQuick.Layouts
 MobileBottomSheet {
     id: root
     showHandle: true
-    bottomOffset: MobileTheme.bottomInset(backend.hasTrack)
+    bottomOffset: MobileTheme.bottomInset(backend.hasTrack, backend.safeBottom)
     sideMargin: 0
     cardRadius: 22
     fillBottom: true

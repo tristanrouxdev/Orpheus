@@ -14,6 +14,9 @@ Item {
     readonly property bool profileOpen: profileSheet.open
     readonly property bool nowPlayingOpen: nowPlayingSheet.open
 
+    onWidthChanged: if (OTheme.ios) backend.refreshSafeArea()
+    onHeightChanged: if (OTheme.ios) backend.refreshSafeArea()
+
     readonly property var subViewTitles: ({
         "lyrics": "Paroles",
         "queue": "File d'attente",
@@ -217,7 +220,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        height: MobileTheme.navBarHeight + (backend.hasTrack ? MobileTheme.miniPlayerHeight + 36 : 24)
+        height: MobileTheme.navBarHeight + backend.safeBottom + (backend.hasTrack ? MobileTheme.miniPlayerHeight + 36 : 24)
         z: 10
         gradient: Gradient {
             GradientStop { position: 0.0; color: "#00000000" }
@@ -390,6 +393,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
+        anchors.bottomMargin: backend.safeBottom
         height: MobileTheme.navBarHeight
         z: 15
 

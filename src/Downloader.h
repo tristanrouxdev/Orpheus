@@ -2,8 +2,6 @@
 
 #include <QHash>
 #include <QObject>
-#include <QPointer>
-#include <QProcess>
 #include <QTimer>
 
 #include "Database.h"
@@ -52,7 +50,7 @@ signals:
 
 private:
     struct Active {
-        QPointer<QProcess> process;
+        YtDlp::CancelFn cancel;
         double progress = 0;
         bool priority = false;
         bool preempted = false;  // interrompu pour laisser passer un prioritaire

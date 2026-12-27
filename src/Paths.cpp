@@ -12,8 +12,8 @@ Paths Paths::resolve()
     if (!custom.isEmpty()) {
         p.data = QString::fromLocal8Bit(custom);
     } else {
-#ifdef Q_OS_ANDROID
-        // GenericDataLocation y désigne le stockage partagé, interdit en écriture (Android 11+).
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+        // Android 11+ et sandbox iOS : AppDataLocation est le dossier privé accessible en écriture.
         p.data = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/orpheus";
 #else
         p.data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/orpheus";

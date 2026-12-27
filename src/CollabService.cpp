@@ -14,6 +14,8 @@
 
 #ifdef Q_OS_ANDROID
 #include "AndroidBridge.h"
+#elif defined(Q_OS_IOS)
+#include "IosBridge.h"
 #endif
 
 #ifndef ORPHEUS_COLLAB_RELAY
@@ -751,6 +753,9 @@ void CollabService::shareInvite(qint64 playlistId)
 #ifdef Q_OS_ANDROID
     const QString text = QStringLiteral("Rejoins ma playlist collaborative Orpheus « %1 » :\n%2").arg(pl->name, url);
     AndroidBridge::shareText(QStringLiteral("Inviter à la playlist"), text);
+#elif defined(Q_OS_IOS)
+    const QString text = QStringLiteral("Rejoins ma playlist collaborative Orpheus « %1 » :\n%2").arg(pl->name, url);
+    IosBridge::shareText(QStringLiteral("Inviter à la playlist"), text);
 #else
     copyInvite(playlistId);
 #endif

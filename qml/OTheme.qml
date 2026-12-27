@@ -18,8 +18,9 @@ QtObject {
     readonly property color err: "#f87171"
     readonly property int radius: 10
     readonly property string font: "Inter"
-    // Téléphone (Android ou ORPHEUS_MOBILE=1) : interface Spotify mobile dédiée.
-    readonly property bool mobile: Qt.platform.os === "android" || orpheusForceMobile
+    // Plateformes mobiles : interface Spotify mobile dédiée.
+    readonly property bool ios: Qt.platform.os === "ios"
+    readonly property bool mobile: Qt.platform.os === "android" || Qt.platform.os === "ios" || orpheusForceMobile
 
     function icon(name) { return "qrc:/qt/qml/Orpheus/icons/" + name + ".svg" }
 }

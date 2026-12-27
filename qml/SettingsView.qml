@@ -502,7 +502,9 @@ ScrollView {
 
         Card {
             title: "Fichiers locaux (Download & Music)"
-            subtitle: "Détecte automatiquement vos fichiers audio (.mp3, .m4a, .flac, .opus…) dans Download et Music, sans déplacer ni supprimer vos fichiers."
+            subtitle: OTheme.ios
+                      ? "Détecte automatiquement vos fichiers audio (.mp3, .m4a, .flac, .opus…) placés dans l'app Fichiers → Sur mon iPhone → Orpheus, sans déplacer ni supprimer vos fichiers."
+                      : "Détecte automatiquement vos fichiers audio (.mp3, .m4a, .flac, .opus…) dans Download et Music, sans déplacer ni supprimer vos fichiers."
             Toggle {
                 key: "local_auto_scan"
                 def: true
@@ -658,16 +660,19 @@ ScrollView {
         }
 
         Card {
-            title: "yt-dlp"
-            subtitle: "Outil utilisé pour YouTube. Une version à jour évite la plupart des erreurs : Orpheus peut gérer sa propre copie et la mettre à jour automatiquement à chaque démarrage."
+            title: OTheme.ios ? "Moteur YouTube" : "yt-dlp"
+            subtitle: OTheme.ios
+                      ? "Orpheus utilise un client YouTube natif intégré (InnerTube) sur iPhone : aucune dépendance externe ni mise à jour manuelle n'est nécessaire."
+                      : "Outil utilisé pour YouTube. Une version à jour évite la plupart des erreurs : Orpheus peut gérer sa propre copie et la mettre à jour automatiquement à chaque démarrage."
             Text { text: backend.ytdlpInfo; color: OTheme.text; font.pixelSize: 13; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
             Text {
+                visible: !OTheme.ios
                 text: backend.hasJsRuntime ? "Moteur JavaScript " + backend.jsRuntimeName + " : détecté ✓"
                                            : "Aucun moteur JavaScript (deno ou Node.js) : requis par YouTube"
                 color: backend.hasJsRuntime ? OTheme.muted : OTheme.warn
                 font.pixelSize: 13
             }
-            PillButton { text: "Installer / mettre à jour yt-dlp"; iconName: "sync"; onClicked: backend.updateYtDlp() }
+            PillButton { visible: !OTheme.ios; text: "Installer / mettre à jour yt-dlp"; iconName: "sync"; onClicked: backend.updateYtDlp() }
         }
         Item { implicitHeight: 20 }
     }

@@ -137,12 +137,13 @@ Item {
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        height: 56
+        height: 56 + backend.safeTop
         color: MobileTheme.bg
         z: 2
 
         RowLayout {
             anchors.fill: parent
+            anchors.topMargin: backend.safeTop
             anchors.leftMargin: MobileTheme.screenPad - 6
             anchors.rightMargin: MobileTheme.screenPad - 4
             spacing: 6
@@ -1615,7 +1616,7 @@ Item {
 
             Item {
                 Layout.fillWidth: true
-                Layout.preferredHeight: MobileTheme.bottomInset(backend.hasTrack)
+                Layout.preferredHeight: MobileTheme.bottomInset(backend.hasTrack, backend.safeBottom)
             }
         }
     }

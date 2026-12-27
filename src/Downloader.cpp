@@ -58,9 +58,9 @@ void Downloader::prioritize(qint64 trackId)
     m_queue.removeAll(trackId);
     // Un seul transfert à la fois : l'arrière-plan s'efface (il reprendra ensuite).
     for (auto it = m_active.begin(); it != m_active.end(); ++it)
-        if (!it->priority && it->process) {
+        if (!it->priority && it->cancel) {
             it->preempted = true;
-            it->process->kill();
+            it->cancel();
         }
     start(trackId, true);
 }
@@ -133,7 +133,7 @@ void Downloader::start(qint64 id, bool priority)
     a.title = t->title;
     m_active.insert(id, a);
     emit statusChanged();
-    a.process = m_yt->download(
+    a.cancel = m_yt->download(
         t->ytId, m_paths.library, m_paths.covers,
         [this, id](double pct) {
             if (auto it = m_active.find(id); it != m_active.end()) {
@@ -145,7 +145,7 @@ void Downloader::start(qint64 id, bool priority)
     // Échec immédiat (Windows : yt-dlp introuvable) : onDone a déjà retiré l'entrée,
     // m_active[id] la recréerait et bloquerait ce morceau pour toujours.
     if (auto it = m_active.find(id); it != m_active.end())
-        it->process = a.process;
+        it->cancel = a.cancel;
 }
 
 void Downloader::onDone(qint64 id, const YtDlp::DownloadResult &r, const QString &err)

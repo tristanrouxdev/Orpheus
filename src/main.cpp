@@ -19,6 +19,10 @@
 #ifdef Q_OS_ANDROID
 void setupAndroidMedia(Backend *backend);  // AndroidMedia.cpp
 #endif
+#ifdef Q_OS_IOS
+#include "IosBridge.h"
+void setupIosMedia(Backend *backend);  // IosMedia.mm
+#endif
 
 int main(int argc, char *argv[])
 {
@@ -44,6 +48,7 @@ int main(int argc, char *argv[])
     // libmpv exige la locale « C » pour l'analyse des nombres.
     std::setlocale(LC_NUMERIC, "C");
 
+#ifndef Q_OS_IOS
     // Une seule instance : la seconde réveille la première puis se ferme.
     // USER n'existe pas sous Windows (USERNAME) : sans lui, tous les comptes partageraient l'instance.
     const QString serverName = QStringLiteral("orpheus-%1").arg(qEnvironmentVariable("USER", qEnvironmentVariable("USERNAME")));
@@ -59,6 +64,7 @@ int main(int argc, char *argv[])
     QLocalServer::removeServer(serverName);
     QLocalServer instanceServer;
     instanceServer.listen(serverName);
+#endif
 
     Backend backend(Paths::resolve());
     QString error;
@@ -69,6 +75,7 @@ int main(int argc, char *argv[])
 
     QQuickStyle::setStyle("Basic");
     QQmlApplicationEngine engine;
+#ifndef Q_OS_IOS
     auto raiseWindow = [&engine] {
         for (QObject *o : engine.rootObjects())
             if (auto *w = qobject_cast<QQuickWindow *>(o)) {
@@ -77,6 +84,7 @@ int main(int argc, char *argv[])
                 w->requestActivate();
             }
     };
+#endif
     // MPRIS : contrôle depuis le bureau (widget média, touches multimédia globales…).
 #ifdef ORPHEUS_MPRIS
     Mpris mpris(&backend, raiseWindow);
@@ -87,6 +95,10 @@ int main(int argc, char *argv[])
 #endif
 #ifdef Q_OS_ANDROID
     setupAndroidMedia(&backend);
+#endif
+#ifdef Q_OS_IOS
+    IosBridge::configureAppearance();
+    setupIosMedia(&backend);
 #endif
     engine.rootContext()->setContextProperty("backend", &backend);
     // Avec MPRIS, les touches multimédia passent par le bureau : pas de raccourcis
@@ -133,9 +145,11 @@ int main(int argc, char *argv[])
     if (const QString url = qEnvironmentVariable("ORPHEUS_DEMO_IMPORT"); !url.isEmpty())
         backend.importUrl(url);
 
+#ifndef Q_OS_IOS
     QObject::connect(&instanceServer, &QLocalServer::newConnection, &app, [&] {
         delete instanceServer.nextPendingConnection();
         raiseWindow();
     });
+#endif
     return app.exec();
 }

@@ -513,20 +513,20 @@ void YtDlp::resolveStream(const QString &ytId, std::function<void(QString, QStri
     });
 }
 
-QProcess *YtDlp::download(const QString &ytId, const QString &libraryDir, const QString &coversDir,
-                          std::function<void(double)> progress, std::function<void(DownloadResult, QString)> done)
+YtDlp::CancelFn YtDlp::download(const QString &ytId, const QString &libraryDir, const QString &coversDir,
+                                  std::function<void(double)> progress, std::function<void(DownloadResult, QString)> done)
 {
 #ifdef Q_OS_ANDROID
-    // shortcut: sans processus renvoyé, ce téléchargement ne peut pas céder sa place à un autre ;
+    // shortcut: sans fonction d'annulation renvoyée, ce téléchargement ne peut pas céder sa place à un autre ;
     // à revoir si la décompression (quelques secondes, au démarrage) devenait longue.
     if (m_androidInit) {
         m_waiting.append([=, this] { download(ytId, libraryDir, coversDir, progress, done); });
-        return nullptr;
+        return {};
     }
 #endif
     if (m_bin.isEmpty()) {
         QTimer::singleShot(0, this, [done] { done({}, QStringLiteral("yt-dlp introuvable")); });
-        return nullptr;
+        return {};
     }
     QStringList args = baseArgs();
     // --print implique --quiet : --progress rétablit la progression.
@@ -614,7 +614,10 @@ QProcess *YtDlp::download(const QString &ytId, const QString &libraryDir, const 
     });
     startProcess(p, m_bin, kFirstClient + args);
     timer->start(15 * 60 * 1000);
-    return p;
+    return [proc = QPointer<QProcess>(p)] {
+        if (proc)
+            proc->kill();
+    };
 }
 
 void YtDlp::browserCookie(const QString &browser, const QString &domain, const QString &name,

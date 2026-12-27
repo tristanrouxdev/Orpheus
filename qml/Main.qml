@@ -375,7 +375,7 @@ ApplicationWindow {
         id: toasts
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: OTheme.mobile ? MobileTheme.bottomInset(backend.hasTrack) + 8 : player.height + 16
+        anchors.bottomMargin: OTheme.mobile ? MobileTheme.bottomInset(backend.hasTrack, backend.safeBottom) + 8 : player.height + 16
         width: parent.width
         z: 50
     }

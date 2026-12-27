@@ -169,7 +169,7 @@ Item {
                 anchors.top: parent.top
                 anchors.leftMargin: 16
                 anchors.rightMargin: 16
-                anchors.topMargin: 12
+                anchors.topMargin: 12 + backend.safeTop
                 spacing: 12
 
                 // 1. Retour + recherche locale dans la playlist
@@ -523,7 +523,7 @@ Item {
                         }
 
                         FilterPill {
-                            visible: !root.isCache && !root.isLocal
+                            visible: !root.isCache && !root.isLocal && !OTheme.ios
                             iconName: "disk"
                             label: "Dossier"
                             outlinedActive: !!(root.p && root.p.folder)
@@ -566,7 +566,7 @@ Item {
 
         footer: Item {
             width: trackList.width
-            height: MobileTheme.bottomInset(backend.hasTrack)
+            height: MobileTheme.bottomInset(backend.hasTrack, backend.safeBottom)
         }
 
         // État vide centré dans l'espace restant sous l'en-tête.
@@ -580,7 +580,7 @@ Item {
                 ? (trackList.headerItem.height - (trackList.contentY - trackList.originY))
                 : 0
             y: Math.max(0, headerBottom)
-            height: Math.max(80, trackList.height - y - MobileTheme.bottomInset(backend.hasTrack))
+            height: Math.max(80, trackList.height - y - MobileTheme.bottomInset(backend.hasTrack, backend.safeBottom))
 
             Text {
                 anchors.centerIn: parent
@@ -612,7 +612,7 @@ Item {
     MobileBottomSheet {
         id: sortSheet
         title: "Trier par"
-        bottomOffset: MobileTheme.bottomInset(backend.hasTrack)
+        bottomOffset: MobileTheme.bottomInset(backend.hasTrack, backend.safeBottom)
         sideMargin: 10
         cardRadius: 20
         fillBottom: false

@@ -67,7 +67,7 @@ QString formatMo(qint64 bytes)
 
 UpdateChecker::UpdateChecker(QObject *parent) : QObject(parent)
 {
-#ifdef Q_OS_ANDROID
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
     m_channel = QStringLiteral("master");
 #else
     m_channel = QStringLiteral("stable");
@@ -133,7 +133,9 @@ UpdateChecker::ManifestInfo UpdateChecker::parseManifestJson(const QByteArray &d
         return info;
     const QJsonObject o = doc.object();
     const QString ver = o.value(QLatin1String("version")).toString().trimmed().left(40);
-    const QString apkUrl = o.value(QLatin1String("apkUrl")).toString().trimmed();
+    QString apkUrl = o.value(QLatin1String("apkUrl")).toString().trimmed();
+    if (apkUrl.isEmpty())
+        apkUrl = o.value(QLatin1String("ipaUrl")).toString().trimmed();
     if (ver.isEmpty() || !isSafeGitHubUrl(apkUrl))
         return info;
 
@@ -163,7 +165,7 @@ QString UpdateChecker::lastCheckText() const
 
 QString UpdateChecker::updateCommand() const
 {
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || defined(Q_OS_ANDROID) || defined(ORPHEUS_PACKAGE)
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS) || defined(Q_OS_ANDROID) || defined(Q_OS_IOS) || defined(ORPHEUS_PACKAGE)
     // Installé par un installeur ou un paquet : la mise à jour passe par celui de la release.
     return {};
 #endif
@@ -219,7 +221,11 @@ void UpdateChecker::check()
 
 void UpdateChecker::checkMasterManifest()
 {
+#ifdef Q_OS_IOS
+    const QUrl url(QStringLiteral("https://github.com/%1/releases/download/latest-master/update-ios.json").arg(ORPHEUS_REPO));
+#else
     const QUrl url(QStringLiteral("https://github.com/%1/releases/download/latest-master/update-android.json").arg(ORPHEUS_REPO));
+#endif
     QNetworkReply *reply = m_net.get(makeGitHubRequest(url));
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         reply->deleteLater();
@@ -237,7 +243,11 @@ void UpdateChecker::checkMasterManifest()
             m_latest = info.version;
             m_latestCommit = info.commit;
             m_apkUrl = info.apkUrl;
+#ifdef Q_OS_IOS
+            m_url = info.apkUrl.isEmpty() ? info.releaseUrl : info.apkUrl;
+#else
             m_url = info.releaseUrl;
+#endif
             m_notes = info.notes;
             m_published = info.publishedAt;
             const bool newer = isRemoteNewer(info.version, info.commit, info.buildTime,

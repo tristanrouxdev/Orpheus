@@ -58,6 +58,16 @@ base64 -w0 orpheus.jks   # → secret ANDROID_KEYSTORE_BASE64
 
 Without them, the job signs with a throwaway key and says so: the APK installs, but the next one must be installed after uninstalling the previous one (which deletes the app's data).
 
+### iPhone / iOS
+
+Download `Orpheus-ios-arm64.ipa` from the [`latest-master` prerelease](https://github.com/tristanrouxdev/Orpheus/releases/tag/latest-master) (or a tagged `v*` release) and sideload it on an iPhone / iPad running **iOS 16+** using **AltStore**, **SideStore**, **Sideloadly**, or **TrollStore**.
+
+- Because iOS does not allow spawning subprocesses (`yt-dlp`, `python`, `ffmpeg`), Orpheus uses a pure C++/Qt YouTube **InnerTube** client (`src/InnerTube.*`, `src/YtDlpIos.cpp`) that searches, imports playlists, and streams or caches native `audio/mp4` (AAC `.m4a`) files played via `AVFoundation` / Qt Multimedia.
+- Background playback, lock-screen / Control Center artwork & controls, AirPods disconnection pause, and call interruptions are integrated via `AVAudioSession`, `MPNowPlayingInfoCenter`, and `MPRemoteCommandCenter`.
+- Local audio files can be dropped into **Files → On My iPhone → Orpheus** (`UIFileSharingEnabled`) and are automatically detected by the library scanner.
+- Spotify login uses an embedded `WKWebView` modal (`Paramètres → Spotify`) that keeps only the `sp_dc` cookie.
+- Not available on iOS: "Mon compte YouTube", custom external playlist folders, and in-app self-installation of updates (updates link directly to the `.ipa` for AltStore / SideStore / Sideloadly).
+
 The installers are built by `.github/workflows/installers.yml` (MSYS2 + Inno Setup on Windows, Homebrew + macdeployqt on macOS, `packaging/linux/orpheus.spec` in a Fedora container for the RPM). Each one is installed and launched on a clean system before the release. Pushing a `v*` tag attaches them to the release.
 
 ## Features

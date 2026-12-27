@@ -118,13 +118,15 @@ Item {
         // En-tête collant.
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: headerCol.implicitHeight
+            implicitHeight: headerCol.implicitHeight + backend.safeTop
             color: MobileTheme.bg
 
             ColumnLayout {
                 id: headerCol
                 anchors.left: parent.left
                 anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.topMargin: backend.safeTop
                 spacing: 8
 
                 // Barre de titre + avatar + actions.
@@ -566,7 +568,7 @@ Item {
                 boundsBehavior: Flickable.StopAtBounds
                 footer: Item {
                     width: 1
-                    height: MobileTheme.bottomInset(backend.hasTrack)
+                    height: MobileTheme.bottomInset(backend.hasTrack, backend.safeBottom)
                 }
 
                 delegate: ItemDelegate {
@@ -807,7 +809,7 @@ Item {
 
                     Item {
                         width: 1
-                        height: MobileTheme.bottomInset(backend.hasTrack)
+                        height: MobileTheme.bottomInset(backend.hasTrack, backend.safeBottom)
                     }
                 }
             }
@@ -856,7 +858,7 @@ Item {
     MobileBottomSheet {
         id: sortSheet
         title: "Trier par"
-        bottomOffset: MobileTheme.bottomInset(backend.hasTrack)
+        bottomOffset: MobileTheme.bottomInset(backend.hasTrack, backend.safeBottom)
         sideMargin: 10
         cardRadius: 20
         fillBottom: false

@@ -17,11 +17,12 @@ Rectangle {
 
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 54
+            Layout.preferredHeight: 54 + backend.safeTop
             color: MobileTheme.bg
 
             RowLayout {
                 anchors.fill: parent
+                anchors.topMargin: backend.safeTop
                 anchors.leftMargin: 6
                 anchors.rightMargin: 16
                 spacing: 6
@@ -59,7 +60,7 @@ Rectangle {
             Layout.leftMargin: 12
             Layout.rightMargin: 12
             Layout.topMargin: 10
-            Layout.bottomMargin: MobileTheme.bottomInset(backend.hasTrack)
+            Layout.bottomMargin: MobileTheme.bottomInset(backend.hasTrack, backend.safeBottom)
         }
     }
 }

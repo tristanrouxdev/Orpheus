@@ -11,13 +11,16 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 Sql Network)
+if(IOS)
+    enable_language(OBJCXX)
+endif()
 # MPRIS (contrôle depuis le bureau) passe par D-Bus : Linux uniquement.
 if(UNIX AND NOT APPLE AND NOT ANDROID)
     set(ORPHEUS_MPRIS ON)
     find_package(Qt6 REQUIRED COMPONENTS DBus)
 endif()
-if(ANDROID)
-    # Pas de libmpv sous Android : lecture par Qt Multimedia. Svg : icônes de l'interface.
+if(ANDROID OR IOS)
+    # Pas de libmpv sur mobile : lecture par Qt Multimedia. Svg : icônes de l'interface.
     find_package(Qt6 REQUIRED COMPONENTS Multimedia Svg)
 elseif(WIN32)
     # MSYS2 : pkg-config y renvoie des chemins « /ucrt64/… » illisibles pour CMake ;
@@ -52,7 +55,7 @@ add_library(orpheus_core STATIC
     src/LocalScanner.cpp
     src/Database.cpp
     src/Matcher.cpp
-    src/YtDlp.cpp
+    src/InnerTube.cpp
     src/Downloader.cpp
     src/Spotify.cpp
     src/SpotifyWeb.cpp
@@ -66,6 +69,13 @@ add_library(orpheus_core STATIC
     src/Jam.cpp
     src/UpdateChecker.cpp
 )
+if(IOS)
+    target_sources(orpheus_core PRIVATE src/YtDlpIos.cpp src/IosBridge.mm)
+    set_source_files_properties(src/IosBridge.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(orpheus_core PUBLIC "-framework Foundation" "-framework UIKit" "-framework WebKit")
+else()
+    target_sources(orpheus_core PRIVATE src/YtDlp.cpp)
+endif()
 if(ANDROID)
     target_sources(orpheus_core PRIVATE src/AndroidBridge.cpp)
 endif()
@@ -133,6 +143,10 @@ if(ANDROID)
     FetchContent_MakeAvailable(android_openssl)
     include(${android_openssl_SOURCE_DIR}/android_openssl.cmake)
     add_android_openssl_libraries(orpheus)
+elseif(IOS)
+    target_sources(orpheus PRIVATE src/AudioEngineQt.cpp src/IosMedia.mm)
+    set_source_files_properties(src/IosMedia.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(orpheus PRIVATE Qt6::Multimedia Qt6::Svg "-framework AVFoundation" "-framework MediaPlayer")
 else()
     target_sources(orpheus PRIVATE src/AudioEngineMpv.cpp)
     target_link_libraries(orpheus PRIVATE PkgConfig::MPV)
@@ -148,7 +162,26 @@ if(WIN32)
     # Application graphique (pas de console) ; icône de l'exécutable.
     set_target_properties(orpheus PROPERTIES WIN32_EXECUTABLE ON)
     target_sources(orpheus PRIVATE packaging/windows/orpheus.rc)
-elseif(APPLE)
+elseif(IOS)
+    set(IOS_RESOURCES
+        ${CMAKE_CURRENT_SOURCE_DIR}/ios/LaunchScreen.storyboard
+        ${CMAKE_CURRENT_SOURCE_DIR}/ios/Assets.xcassets
+    )
+    set_source_files_properties(${IOS_RESOURCES} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    target_sources(orpheus PRIVATE ${IOS_RESOURCES})
+    set_target_properties(orpheus PROPERTIES
+        MACOSX_BUNDLE ON
+        OUTPUT_NAME Orpheus
+        MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/ios/Info.plist.in
+        MACOSX_BUNDLE_GUI_IDENTIFIER io.github.killex8569.orpheus
+        MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
+        MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
+        XCODE_ATTRIBUTE_IPHONEOS_DEPLOYMENT_TARGET "16.0"
+        XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2"
+        XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "AppIcon"
+        XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED "NO"
+        XCODE_ATTRIBUTE_CODE_SIGNING_REQUIRED "NO")
+elseif(APPLE AND NOT IOS)
     # Orpheus.app ; l'icône .icns est produite depuis le SVG (rsvg-convert + iconutil).
     find_program(RSVG_CONVERT rsvg-convert REQUIRED)
     find_program(ICONUTIL iconutil REQUIRED)
@@ -238,7 +271,7 @@ qt_add_qml_module(orpheus
     RESOURCES ${ICONS}
 )
 
-if(NOT ANDROID)
+if(NOT ANDROID AND NOT IOS)
     install(TARGETS orpheus RUNTIME DESTINATION bin BUNDLE DESTINATION .)
 endif()
 if(UNIX AND NOT APPLE AND NOT ANDROID)
@@ -248,8 +281,8 @@ if(UNIX AND NOT APPLE AND NOT ANDROID)
     install(FILES icons/orpheus.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 endif()
 
-# Tests unitaires du cœur (sur ordinateur ; l'APK Android n'en a pas besoin).
-if(NOT ANDROID)
+# Tests unitaires du cœur (sur ordinateur ; les paquets mobiles n'en ont pas besoin).
+if(NOT ANDROID AND NOT IOS)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     enable_testing()
     qt_add_executable(orpheus_tests tests/tst_core.cpp)

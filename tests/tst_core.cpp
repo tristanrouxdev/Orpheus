@@ -16,6 +16,7 @@
 #include "GenreService.h"
 #include "HomeFeedService.h"
 #include "Importer.h"
+#include "InnerTube.h"
 #include "Jam.h"
 #include "LocalScanner.h"
 #include "Lyrics.h"
@@ -1215,6 +1216,99 @@ private slots:
         QCOMPARE(dj[1].state, QStringLiteral("ready"));
         QVERIFY(dj[0].artist != dj[1].artist);
         QCOMPARE(dj[2].state, QStringLiteral("remote"));
+    }
+
+    void innerTubeParsing()
+    {
+        QCOMPARE(InnerTube::parseDurationText("3:33"), 213.0);
+        QCOMPARE(InnerTube::parseDurationText("1:02:15"), 3735.0);
+        QCOMPARE(InnerTube::parseDurationText("live"), 0.0);
+
+        QCOMPARE(InnerTube::extractPlaylistId("https://www.youtube.com/playlist?list=PL1234567890"),
+                 QStringLiteral("PL1234567890"));
+        QCOMPARE(InnerTube::extractPlaylistId("VLPLabcdef"), QStringLiteral("PLabcdef"));
+        QCOMPARE(InnerTube::extractPlaylistId("PLrawId"), QStringLiteral("PLrawId"));
+
+        const QByteArray searchJson =
+            "{\"contents\":{\"twoColumnSearchResultsRenderer\":{\"primaryContents\":{"
+            "\"sectionListRenderer\":{\"contents\":[{\"itemSectionRenderer\":{\"contents\":["
+            "{\"videoRenderer\":{\"videoId\":\"dQw4w9WgXcQ\","
+            "\"title\":{\"runs\":[{\"text\":\"Rick Astley - Never Gonna Give You Up\"}]},"
+            "\"ownerText\":{\"runs\":[{\"text\":\"Rick Astley\"}]},"
+            "\"lengthText\":{\"simpleText\":\"3:33\"}}},"
+            "{\"videoRenderer\":{\"videoId\":\"12345678901\","
+            "\"title\":{\"simpleText\":\"[Deleted video]\"},"
+            "\"ownerText\":{\"runs\":[{\"text\":\"Nobody\"}]}}}"
+            "]}}]}}}}}";
+        QList<Track> tracks;
+        QList<Candidate> raws;
+        InnerTube::parseSearchJson(searchJson, 10, &tracks, &raws);
+        QCOMPARE(tracks.size(), 1);
+        QCOMPARE(tracks[0].ytId, QStringLiteral("dQw4w9WgXcQ"));
+        QCOMPARE(tracks[0].artist, QStringLiteral("Rick Astley"));
+        QCOMPARE(tracks[0].title, QStringLiteral("Never Gonna Give You Up"));
+        QCOMPARE(tracks[0].duration, 213.0);
+        QCOMPARE(raws.size(), 1);
+
+        const QByteArray plJson =
+            "{\"metadata\":{\"playlistMetadataRenderer\":{\"title\":\"My iOS Mix\"}},"
+            "\"contents\":{\"items\":["
+            "{\"playlistVideoRenderer\":{\"videoId\":\"abcdefghijk\","
+            "\"title\":{\"runs\":[{\"text\":\"Daft Punk - Get Lucky\"}]},"
+            "\"shortBylineText\":{\"runs\":[{\"text\":\"Daft Punk\"}]},"
+            "\"lengthSeconds\":\"248\"}},"
+            "{\"continuationItemRenderer\":{\"continuationEndpoint\":"
+            "{\"continuationCommand\":{\"token\":\"NEXT_TOKEN\"}}}}"
+            "]}}";
+        const auto page = InnerTube::parsePlaylistJson(plJson);
+        QCOMPARE(page.title, QStringLiteral("My iOS Mix"));
+        QCOMPARE(page.tracks.size(), 1);
+        QCOMPARE(page.tracks[0].ytId, QStringLiteral("abcdefghijk"));
+        QCOMPARE(page.tracks[0].duration, 248.0);
+        QCOMPARE(page.continuation, QStringLiteral("NEXT_TOKEN"));
+
+        // Doit choisir audio/mp4 de plus haut bitrate (itag 140) et ignorer webm/opus.
+        const QByteArray playerJson =
+            "{\"playabilityStatus\":{\"status\":\"OK\"},"
+            "\"videoDetails\":{\"title\":\"Test Song\",\"author\":\"Test Artist\",\"lengthSeconds\":\"213\"},"
+            "\"streamingData\":{\"adaptiveFormats\":["
+            "{\"itag\":251,\"mimeType\":\"audio/webm; codecs=\\\"opus\\\"\",\"averageBitrate\":160000,\"url\":\"https://example.com/opus.webm\"},"
+            "{\"itag\":139,\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.5\\\"\",\"averageBitrate\":48800,\"url\":\"https://example.com/low.m4a\"},"
+            "{\"itag\":140,\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\",\"averageBitrate\":129500,\"url\":\"https://example.com/high.m4a\"}"
+            "]}}";
+        const auto st = InnerTube::parsePlayerJson(playerJson, "TestUA");
+        QCOMPARE(st.url, QStringLiteral("https://example.com/high.m4a"));
+        QCOMPARE(st.ext, QStringLiteral("m4a"));
+        QCOMPARE(st.codec, QStringLiteral("aac"));
+        QVERIFY(!st.isHls);
+        QCOMPARE(st.duration, 213.0);
+
+        const QByteArray hlsJson =
+            "{\"playabilityStatus\":{\"status\":\"OK\"},"
+            "\"videoDetails\":{\"title\":\"Live\",\"author\":\"Band\",\"lengthSeconds\":\"0\"},"
+            "\"streamingData\":{\"hlsManifestUrl\":\"https://example.com/live.m3u8\"}}";
+        const auto hls = InnerTube::parsePlayerJson(hlsJson, "TestUA");
+        QCOMPARE(hls.url, QStringLiteral("https://example.com/live.m3u8"));
+        QVERIFY(hls.isHls);
+
+        const QByteArray errJson =
+            "{\"playabilityStatus\":{\"status\":\"UNPLAYABLE\",\"reason\":\"Video unavailable\"}}";
+        const auto bad = InnerTube::parsePlayerJson(errJson, "TestUA");
+        QVERIFY(bad.url.isEmpty());
+        QCOMPARE(bad.error, QStringLiteral("Video unavailable"));
+    }
+
+    void iosUpdateManifest()
+    {
+        const QByteArray json =
+            "{\"version\":\"1.3.7\",\"commit\":\"abc1234\",\"buildTime\":1700000000,"
+            "\"ipaUrl\":\"https://github.com/tristanrouxdev/Orpheus/releases/download/latest-master/Orpheus-ios-arm64.ipa\","
+            "\"releaseUrl\":\"https://github.com/tristanrouxdev/Orpheus/releases/tag/latest-master\","
+            "\"notes\":\"iOS build\"}";
+        const auto info = UpdateChecker::parseManifestJson(json);
+        QVERIFY(info.valid);
+        QCOMPARE(info.version, QStringLiteral("1.3.7"));
+        QVERIFY(info.apkUrl.endsWith(QLatin1String("Orpheus-ios-arm64.ipa")));
     }
 };
 

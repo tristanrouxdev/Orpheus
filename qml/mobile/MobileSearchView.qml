@@ -80,7 +80,7 @@ Item {
         // En-tête fixe
         Rectangle {
             Layout.fillWidth: true
-            implicitHeight: headerCol.implicitHeight + 32
+            implicitHeight: headerCol.implicitHeight + 32 + backend.safeTop
             color: MobileTheme.bg
 
             ColumnLayout {
@@ -89,7 +89,10 @@ Item {
                     left: parent.left
                     right: parent.right
                     top: parent.top
-                    margins: 16
+                    leftMargin: 16
+                    rightMargin: 16
+                    topMargin: 16 + backend.safeTop
+                    bottomMargin: 16
                 }
                 spacing: 12
 
@@ -506,7 +509,7 @@ Item {
 
                 Item {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: MobileTheme.bottomInset(backend.hasTrack)
+                    Layout.preferredHeight: MobileTheme.bottomInset(backend.hasTrack, backend.safeBottom)
                 }
             }
         }

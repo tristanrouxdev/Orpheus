@@ -155,7 +155,7 @@ MobileBottomSheet {
         onClicked: { backend.syncPlaylist(root.playlistObj.id); root.close() }
     }
     OptionRow {
-        visible: !root.isCache && !root.isLocal
+        visible: !root.isCache && !root.isLocal && !OTheme.ios
         iconName: "disk"
         label: root.playlistObj.folder ? "Changer le dossier…" : "Choisir un dossier dans Music…"
         onClicked: {
@@ -167,7 +167,7 @@ MobileBottomSheet {
         }
     }
     OptionRow {
-        visible: !root.isCache && !root.isLocal && !!root.playlistObj.folder
+        visible: !root.isCache && !root.isLocal && !OTheme.ios && !!root.playlistObj.folder
         iconName: "close"
         label: "Revenir au dossier par défaut"
         onClicked: { backend.setPlaylistFolder(root.playlistObj.id, ""); root.close() }

@@ -78,7 +78,7 @@ Item {
         id: scroll
         anchors.fill: parent
         contentWidth: width
-        contentHeight: bodyCol.implicitHeight + 36
+        contentHeight: bodyCol.implicitHeight + 36 + backend.safeBottom
         flickableDirection: Flickable.VerticalFlick
         boundsBehavior: Flickable.StopAtBounds
         clip: true
@@ -92,7 +92,7 @@ Item {
             Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 56
-                Layout.topMargin: 8
+                Layout.topMargin: 8 + backend.safeTop
 
                 MouseArea {
                     anchors.fill: parent

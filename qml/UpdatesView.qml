@@ -215,7 +215,7 @@ ScrollView {
         Card {
             visible: scroll.up.updateAvailable && !scroll.up.canSelfUpdate && scroll.up.updateCommand === ""
             title: "Installer la mise à jour"
-            subtitle: "Téléchargez l'installeur de la nouvelle version dans la release (.exe pour Windows, .dmg pour macOS, .rpm pour Fedora, .apk pour Android), puis ouvrez-le : "
+            subtitle: "Téléchargez l'installeur de la nouvelle version dans la release (.exe pour Windows, .dmg pour macOS, .rpm pour Fedora, .apk pour Android, .ipa pour iPhone via AltStore / SideStore / Sideloadly), puis ouvrez-le : "
                       + "il remplace la version actuelle sans toucher à vos morceaux ni à vos playlists. Fermez Orpheus avant. "
                       + "Fedora : sudo dnf install ./orpheus-*.rpm"
             PillButton {

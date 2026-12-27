@@ -164,7 +164,7 @@ Item {
         Flickable {
             anchors.fill: parent
             contentWidth: width
-            contentHeight: drawerCol.implicitHeight + 28
+            contentHeight: drawerCol.implicitHeight + 28 + backend.safeBottom
             flickableDirection: Flickable.VerticalFlick
             boundsBehavior: Flickable.StopAtBounds
             clip: true
@@ -179,7 +179,7 @@ Item {
                     Layout.fillWidth: true
                     Layout.leftMargin: 12
                     Layout.rightMargin: 12
-                    Layout.topMargin: 16
+                    Layout.topMargin: 16 + backend.safeTop
                     Layout.bottomMargin: 10
                     radius: 14
                     color: MobileTheme.surface

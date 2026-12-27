@@ -168,7 +168,7 @@ ScrollView {
         }
 
         ColumnLayout {
-            visible: OTheme.mobile
+            visible: OTheme.mobile && !OTheme.ios
             Layout.fillWidth: true
             spacing: 8
             Text {

@@ -8,6 +8,7 @@
 #include <QLocale>
 #include <QPointer>
 #include <QRandomGenerator>
+#include <QScreen>
 #include <QStandardPaths>
 #include <QTemporaryFile>
 #include <QThreadPool>
@@ -18,6 +19,8 @@
 #include "Matcher.h"
 #ifdef Q_OS_ANDROID
 #include "AndroidBridge.h"
+#elif defined(Q_OS_IOS)
+#include "IosBridge.h"
 #endif
 
 Backend::Backend(const Paths &paths, QObject *parent)
@@ -86,7 +89,7 @@ bool Backend::init(QString *error)
     connect(m_jam, &JamController::toast, this, &Backend::toast);
     connect(m_jam, &JamController::queueChanged, this, &Backend::updateMarks);
     m_updates = new UpdateChecker(this);
-#ifdef Q_OS_ANDROID
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
     m_updates->setChannel(m_db.setting("update_channel", QStringLiteral("master")));
 #else
     m_updates->setChannel(m_db.setting("update_channel", QStringLiteral("stable")));
@@ -230,6 +233,20 @@ bool Backend::init(QString *error)
     if (const QString pending = AndroidBridge::consumePendingDeepLink(); !pending.isEmpty())
         QTimer::singleShot(300, this, [this, pending] { handleDeepLink(pending); });
 #endif
+#ifdef Q_OS_IOS
+    connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+        if (state != Qt::ApplicationActive)
+            return;
+        refreshSafeArea();
+        if (m_collab)
+            m_collab->syncAll();
+    });
+    if (QScreen *screen = QGuiApplication::primaryScreen())
+        connect(screen, &QScreen::orientationChanged, this, [this] {
+            QTimer::singleShot(150, this, &Backend::refreshSafeArea);
+        });
+    QTimer::singleShot(250, this, &Backend::refreshSafeArea);
+#endif
     if (qEnvironmentVariableIsEmpty("ORPHEUS_SCREENSHOT")) {
         QTimer::singleShot(1500, this, [this] { m_homeFeed->refreshOnline(false); });
         QTimer::singleShot(3500, this, [this] { m_collab->syncAll(); });
@@ -335,10 +352,14 @@ QString Backend::downloadsText() const
 
 QString Backend::ytdlpInfo() const
 {
+#ifdef Q_OS_IOS
+    return QStringLiteral("Moteur YouTube natif iOS (InnerTube)");
+#else
     if (m_yt->binary().isEmpty())
         return QStringLiteral("yt-dlp introuvable");
     return QStringLiteral("%1 (%2)%3")
         .arg(m_yt->binary(), m_ytdlpVersion, m_yt->isManaged() ? QStringLiteral(" — géré par Orpheus") : QString());
+#endif
 }
 
 QString Backend::cacheInfo() const
@@ -1406,6 +1427,11 @@ void Backend::spotifyConnectInApp()
 {
 #ifdef Q_OS_ANDROID
     AndroidBridge::showSpotifyLogin();
+#elif defined(Q_OS_IOS)
+    IosBridge::showSpotifyLogin(this, [this](QString cookie) {
+        if (!cookie.isEmpty())
+            spotifyConnectCookie(cookie, QStringLiteral("Orpheus"));
+    });
 #endif
 }
 
@@ -1470,6 +1496,21 @@ void Backend::moveTaskToBack()
 {
 #ifdef Q_OS_ANDROID
     AndroidBridge::moveTaskToBack();
+#endif
+}
+
+void Backend::refreshSafeArea()
+{
+#ifdef Q_OS_IOS
+    const auto insets = IosBridge::safeAreaInsets();
+    if (insets.top != m_safeTop || insets.bottom != m_safeBottom
+        || insets.left != m_safeLeft || insets.right != m_safeRight) {
+        m_safeTop = insets.top;
+        m_safeBottom = insets.bottom;
+        m_safeLeft = insets.left;
+        m_safeRight = insets.right;
+        emit safeAreaChanged();
+    }
 #endif
 }
 
@@ -1565,10 +1606,16 @@ void Backend::scanLocalAudio(bool userInitiated)
 #else
     if (!userInitiated && !qEnvironmentVariableIsEmpty("ORPHEUS_HOME"))
         return;
+#ifdef Q_OS_IOS
+    const QStringList dirs = {
+        QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation),
+    };
+#else
     const QStringList dirs = {
         QStandardPaths::writableLocation(QStandardPaths::DownloadLocation),
         QStandardPaths::writableLocation(QStandardPaths::MusicLocation),
     };
+#endif
     m_localScanning = true;
     emit localScanChanged();
     QPointer<Backend> guard = this;
@@ -1596,6 +1643,19 @@ void Backend::finishLocalScan(const QList<LocalScanner::ScannedTrack> &tracks, b
     emit localScanChanged();
 
     if (userInitiated) {
+#ifdef Q_OS_IOS
+        if (res.total == 0) {
+            emit toast(QStringLiteral("Aucun fichier audio trouvé dans Fichiers → Orpheus"), false);
+        } else if (res.added > 0 || res.removed > 0) {
+            const QString removedPart = res.removed > 0 ? QStringLiteral(", %1 retiré(s)").arg(res.removed) : QString();
+            emit toast(QStringLiteral("%1 morceaux locaux (%2 ajouté(s)%3)").arg(res.total).arg(res.added).arg(removedPart), false);
+        } else {
+            emit toast(QStringLiteral("Fichiers locaux à jour (%1 morceaux)").arg(res.total), false);
+        }
+    } else if (res.added > 0) {
+        emit toast(QStringLiteral("%1 morceau(x) local(aux) détecté(s) dans Fichiers").arg(res.added), false);
+    }
+#else
         if (res.total == 0) {
             emit toast(QStringLiteral("Aucun fichier audio trouvé dans Download ou Music"), false);
         } else if (res.added > 0 || res.removed > 0) {
@@ -1607,6 +1667,7 @@ void Backend::finishLocalScan(const QList<LocalScanner::ScannedTrack> &tracks, b
     } else if (res.added > 0) {
         emit toast(QStringLiteral("%1 morceau(x) local(aux) détecté(s) dans Download & Music").arg(res.added), false);
     }
+#endif
 }
 
 // ---------- Accueil découverte, DJ Orpheus & collections ----------
