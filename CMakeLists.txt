@@ -19,9 +19,12 @@ if(UNIX AND NOT APPLE AND NOT ANDROID)
     set(ORPHEUS_MPRIS ON)
     find_package(Qt6 REQUIRED COMPONENTS DBus)
 endif()
-if(ANDROID OR IOS)
-    # Pas de libmpv sur mobile : lecture par Qt Multimedia. Svg : icônes de l'interface.
+if(ANDROID)
+    # Pas de libmpv sous Android : lecture par Qt Multimedia. Svg : icônes de l'interface.
     find_package(Qt6 REQUIRED COMPONENTS Multimedia Svg)
+elseif(IOS)
+    # iOS : lecture audio native AVFoundation (AudioEngineIos.mm), sans Qt Multimedia ni FFmpeg.
+    find_package(Qt6 REQUIRED COMPONENTS Svg)
 elseif(WIN32)
     # MSYS2 : pkg-config y renvoie des chemins « /ucrt64/… » illisibles pour CMake ;
     # libmpv est donc cherchée directement (préfixe du compilateur MinGW).
@@ -144,12 +147,9 @@ if(ANDROID)
     include(${android_openssl_SOURCE_DIR}/android_openssl.cmake)
     add_android_openssl_libraries(orpheus)
 elseif(IOS)
-    target_sources(orpheus PRIVATE src/AudioEngineQt.cpp src/IosMedia.mm)
-    set_source_files_properties(src/IosMedia.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    target_link_libraries(orpheus PRIVATE Qt6::Multimedia Qt6::Svg "-framework AVFoundation" "-framework MediaPlayer")
-    qt_import_plugins(orpheus
-        INCLUDE_BY_TYPE multimedia Qt6::QDarwinMediaPlugin
-    )
+    target_sources(orpheus PRIVATE src/AudioEngineIos.mm src/IosMedia.mm)
+    set_source_files_properties(src/AudioEngineIos.mm src/IosMedia.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(orpheus PRIVATE Qt6::Svg "-framework AVFoundation" "-framework CoreMedia" "-framework MediaPlayer")
 else()
     target_sources(orpheus PRIVATE src/AudioEngineMpv.cpp)
     target_link_libraries(orpheus PRIVATE PkgConfig::MPV)

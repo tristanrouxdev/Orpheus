@@ -26,10 +26,6 @@ void setupIosMedia(Backend *backend);  // IosMedia.mm
 
 int main(int argc, char *argv[])
 {
-#ifdef Q_OS_IOS
-    // Backend AVFoundation natif (évite d'embarquer FFmpeg sous iOS).
-    qputenv("QT_MEDIA_BACKEND", "darwin");
-#endif
     QGuiApplication app(argc, argv);
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     // Installeurs Windows/macOS : ffmpeg et deno sont livrés à côté de l'exécutable.

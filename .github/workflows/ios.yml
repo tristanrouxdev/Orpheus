@@ -49,7 +49,7 @@ jobs:
         run: |
           pip3 install -q --break-system-packages aqtinstall==3.3.0
           aqt install-qt mac desktop "$QT_VERSION" clang_64 -O "$RUNNER_TEMP/Qt"
-          aqt install-qt mac ios "$QT_VERSION" ios -m qtmultimedia -O "$RUNNER_TEMP/Qt"
+          aqt install-qt mac ios "$QT_VERSION" ios -O "$RUNNER_TEMP/Qt"
           ls -la "$RUNNER_TEMP/Qt/$QT_VERSION"
 
       - name: Compilation (.app non signé)
@@ -155,7 +155,7 @@ jobs:
         run: |
           pip3 install -q --break-system-packages aqtinstall==3.3.0
           aqt install-qt mac desktop "$QT_VERSION" clang_64 -O "$RUNNER_TEMP/Qt"
-          aqt install-qt mac ios "$QT_VERSION" ios -m qtmultimedia -O "$RUNNER_TEMP/Qt"
+          aqt install-qt mac ios "$QT_VERSION" ios -O "$RUNNER_TEMP/Qt"
           ls -la "$RUNNER_TEMP/Qt/$QT_VERSION"
 
       - name: Compilation (.app non signé)
