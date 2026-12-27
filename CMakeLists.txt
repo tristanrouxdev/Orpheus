@@ -147,10 +147,9 @@ elseif(IOS)
     target_sources(orpheus PRIVATE src/AudioEngineQt.cpp src/IosMedia.mm)
     set_source_files_properties(src/IosMedia.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(orpheus PRIVATE Qt6::Multimedia Qt6::Svg "-framework AVFoundation" "-framework MediaPlayer")
-    if(COMMAND qt_add_ios_ffmpeg_libraries)
-        qt_add_ios_ffmpeg_libraries(orpheus)
-        set_target_properties(orpheus PROPERTIES XCODE_EMBED_FRAMEWORKS_CODE_SIGN_ON_COPY OFF)
-    endif()
+    qt_import_plugins(orpheus
+        INCLUDE_BY_TYPE multimedia Qt6::QDarwinMediaPlugin
+    )
 else()
     target_sources(orpheus PRIVATE src/AudioEngineMpv.cpp)
     target_link_libraries(orpheus PRIVATE PkgConfig::MPV)

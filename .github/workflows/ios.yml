@@ -71,16 +71,33 @@ jobs:
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
             -DQT_HOST_PATH="$QT_HOST"
+          set +e
+          set -o pipefail
           cmake --build build-ios --config Release -- \
             -sdk iphoneos \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGN_IDENTITY="" 2>&1 | tee ios-build.log
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            grep -E "error:|ld:|Undefined|FAILED|undefined reference|not found" ios-build.log | tail -20 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+            exit "$rc"
+          fi
           APP="$(find build-ios -name 'Orpheus.app' -type d | head -1)"
           test -n "$APP" || { echo "::error::Orpheus.app introuvable"; exit 1; }
           echo "APP=$APP" >> "$GITHUB_ENV"
           plutil -lint "$APP/Info.plist"
           lipo -info "$APP/Orpheus"
+
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: ios-build-log
+          path: ios-build.log
+          if-no-files-found: ignore
 
       - name: Empaquetage (.ipa + manifeste)
         env:
@@ -160,16 +177,33 @@ jobs:
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
             -DQT_HOST_PATH="$QT_HOST"
+          set +e
+          set -o pipefail
           cmake --build build-ios --config Release -- \
             -sdk iphoneos \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGN_IDENTITY="" 2>&1 | tee ios-build.log
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            grep -E "error:|ld:|Undefined|FAILED|undefined reference|not found" ios-build.log | tail -20 | while IFS= read -r line; do
+              echo "::error::${line}"
+            done
+            exit "$rc"
+          fi
           APP="$(find build-ios -name 'Orpheus.app' -type d | head -1)"
           test -n "$APP" || { echo "::error::Orpheus.app introuvable"; exit 1; }
           echo "APP=$APP" >> "$GITHUB_ENV"
           plutil -lint "$APP/Info.plist"
           lipo -info "$APP/Orpheus"
+
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: ios-build-log
+          path: ios-build.log
+          if-no-files-found: ignore
 
       - name: Empaquetage (.ipa + manifeste)
         env:
