@@ -164,7 +164,6 @@ if(WIN32)
     target_sources(orpheus PRIVATE packaging/windows/orpheus.rc)
 elseif(IOS)
     set(IOS_RESOURCES
-        ${CMAKE_CURRENT_SOURCE_DIR}/ios/LaunchScreen.storyboard
         ${CMAKE_CURRENT_SOURCE_DIR}/ios/Assets.xcassets
     )
     set_source_files_properties(${IOS_RESOURCES} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
@@ -172,6 +171,7 @@ elseif(IOS)
     set_target_properties(orpheus PROPERTIES
         MACOSX_BUNDLE ON
         OUTPUT_NAME Orpheus
+        QT_IOS_LAUNCH_SCREEN "${CMAKE_CURRENT_SOURCE_DIR}/ios/LaunchScreen.storyboard"
         MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_SOURCE_DIR}/ios/Info.plist.in
         MACOSX_BUNDLE_GUI_IDENTIFIER io.github.killex8569.orpheus
         MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
