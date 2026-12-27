@@ -1,5 +1,5 @@
 # Build dédié iPhone / iOS arm64 (.ipa).
-# Utilise macos-15-intel par défaut pour éviter la saturation des runners macOS arm64.
+# Lance les 3 pools macOS en parallèle (macos-26, macos-15, macos-15-intel) pour contourner la saturation.
 name: iPhone / iOS (.ipa)
 
 on:
@@ -17,11 +17,12 @@ on:
       runner:
         description: Pool macOS à utiliser
         type: choice
-        default: macos-15-intel
+        default: auto
         options:
-          - macos-15-intel
+          - auto
           - macos-26
           - macos-15
+          - macos-15-intel
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -32,8 +33,12 @@ permissions:
 
 jobs:
   ios-arm64:
-    name: iOS arm64 (.ipa)
-    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    name: iOS arm64 (.ipa) — ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON((inputs.runner && inputs.runner != 'auto') && format('["{0}"]', inputs.runner) || '["macos-26","macos-15","macos-15-intel"]') }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
       QT_VERSION: 6.8.3
@@ -94,7 +99,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
-          name: ios-build-log
+          name: ios-build-log-${{ matrix.runner }}
           path: ios-build.log
           if-no-files-found: ignore
 
@@ -129,7 +134,7 @@ jobs:
 
       - uses: actions/upload-artifact@v6
         with:
-          name: orpheus-ios
+          name: orpheus-ios-${{ matrix.runner }}
           path: |
             dist/*.ipa
             dist/update-ios.json
@@ -138,21 +143,27 @@ jobs:
   rolling-ios:
     name: iOS — publication release glissante (latest-master)
     needs: [ios-arm64]
-    if: (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: always() && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v7
+        continue-on-error: true
         with:
-          name: orpheus-ios
+          pattern: orpheus-ios-*
+          merge-multiple: true
           path: dist
       - name: Publication de l'IPA sur latest-master
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          ipa="$(ls dist/Orpheus-*-ios-arm64.ipa | head -1)"
+          ipa="$(ls dist/Orpheus-*-ios-arm64.ipa 2>/dev/null | head -1 || true)"
+          if [ -z "$ipa" ]; then
+            echo "::error::Aucun build iOS n'a abouti"
+            exit 1
+          fi
           cp "$ipa" dist/Orpheus-ios-arm64.ipa
           ver="$(python3 -c 'import json; d=json.load(open("dist/update-ios.json")); print(d["version"])')"
           sha="$(python3 -c 'import json; d=json.load(open("dist/update-ios.json")); print(d["commit"])')"
