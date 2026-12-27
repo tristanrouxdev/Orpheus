@@ -122,7 +122,7 @@ jobs:
   ios-intel:
     name: iOS arm64 (.ipa) — repli macos-15-intel
     needs: [ios-arm64]
-    if: cancelled() && (inputs.runner == '' || inputs.runner == 'auto')
+    if: always() && needs.ios-arm64.result == 'cancelled' && (github.event_name == 'push' || inputs.runner == 'auto')
     runs-on: macos-15-intel
     timeout-minutes: 45
     env:
