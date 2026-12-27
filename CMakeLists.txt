@@ -73,7 +73,7 @@ add_library(orpheus_core STATIC
     src/UpdateChecker.cpp
 )
 if(IOS)
-    target_sources(orpheus_core PRIVATE src/YtDlpIos.cpp src/IosBridge.mm)
+    target_sources(orpheus_core PRIVATE src/YtDlp.h src/YtDlpIos.cpp src/IosBridge.mm)
     set_source_files_properties(src/IosBridge.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(orpheus_core PUBLIC "-framework Foundation" "-framework UIKit" "-framework WebKit")
 else()
