@@ -322,6 +322,7 @@ public:
     // Android, bouton Retour pendant la lecture : arrière-plan au lieu de quitter.
     Q_INVOKABLE void moveTaskToBack();
     Q_INVOKABLE void refreshSafeArea();
+    void prepareShutdown();
 
 signals:
     void playlistsChanged();

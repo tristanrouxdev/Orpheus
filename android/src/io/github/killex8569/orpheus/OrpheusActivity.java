@@ -11,6 +11,10 @@ public class OrpheusActivity extends QtActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        try {
+            startService(new Intent(this, OrpheusTaskWatcher.class));
+        } catch (Throwable ignore) {
+        }
         handleDeepLink(getIntent());
     }
 

@@ -1,9 +1,12 @@
 #include <QDir>
 #include <QFile>
 #include <QImage>
+#include <QEventLoop>
 #include <QSignalSpy>
 #include <QSqlDatabase>
 #include <QSqlQuery>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -20,6 +23,7 @@
 #include "InnerTube.h"
 #include "Jam.h"
 #include "LocalScanner.h"
+#include "LocalStreamProxy.h"
 #include "Lyrics.h"
 #include "Matcher.h"
 #include "Spotify.h"
@@ -1559,6 +1563,113 @@ private slots:
             QVERIFY2(db.open(dbPath, &err), qPrintable(err));
             QCOMPARE(db.setting("spotify_sp_dc"), QString());
         }
+    }
+
+    void spotifyWebSearchParsing()
+    {
+        const QJsonObject apiJson = json(
+            "{'tracks':{'items':["
+            "{'id':'sp123','name':'Macarena','duration_ms':207000,'is_local':false,"
+            "'artists':[{'name':'Damso'}],"
+            "'album':{'name':'Lithopedion','images':[{'url':'https://i.scdn.co/300','width':300}]}}"
+            "]}}");
+        const auto apiTracks = parseSpotifyApiSearchTracks(apiJson);
+        QCOMPARE(apiTracks.size(), 1);
+        QCOMPARE(apiTracks[0].title, QStringLiteral("Macarena"));
+        QCOMPARE(apiTracks[0].artist, QStringLiteral("Damso"));
+        QCOMPARE(apiTracks[0].album, QStringLiteral("Lithopedion"));
+        QCOMPARE(apiTracks[0].spotifyId, QStringLiteral("sp123"));
+        QCOMPARE(apiTracks[0].thumbnail, QStringLiteral("https://i.scdn.co/300"));
+        QVERIFY(qAbs(apiTracks[0].duration - 207.0) < 0.01);
+
+        const QJsonObject pfJson = json(
+            "{'searchV2':{'tracksV2':{'items':["
+            "{'item':{'data':{'__typename':'Track','uri':'spotify:track:abc999','name':'Ipséité',"
+            "'duration':{'totalMilliseconds':180000},"
+            "'artists':{'items':[{'profile':{'name':'Damso'}}]},"
+            "'albumOfTrack':{'name':'Ipséité','coverArt':{'sources':[{'url':'https://i.scdn.co/pf300','width':300}]}}}}}"
+            "]}}}");
+        const auto pfTracks = pathfinderSearchTracks(pfJson);
+        QCOMPARE(pfTracks.size(), 1);
+        QCOMPARE(pfTracks[0].title, QStringLiteral("Ipséité"));
+        QCOMPARE(pfTracks[0].artist, QStringLiteral("Damso"));
+        QCOMPARE(pfTracks[0].spotifyId, QStringLiteral("abc999"));
+        QCOMPARE(pfTracks[0].thumbnail, QStringLiteral("https://i.scdn.co/pf300"));
+    }
+
+    void localStreamProxyForwardsUserAgentAndRange()
+    {
+        const QByteArray payload("0123456789ABCDEF");
+        QTcpServer upstream;
+        QVERIFY(upstream.listen(QHostAddress::LocalHost, 0));
+        QByteArray seenUa;
+        QByteArray seenRange;
+        connect(&upstream, &QTcpServer::newConnection, &upstream, [&] {
+            while (QTcpSocket *s = upstream.nextPendingConnection()) {
+                connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+                auto buf = std::make_shared<QByteArray>();
+                connect(s, &QTcpSocket::readyRead, s, [s, buf, &payload, &seenUa, &seenRange] {
+                    buf->append(s->readAll());
+                    if (!buf->contains("\r\n\r\n"))
+                        return;
+                    for (const QByteArray &line : buf->split('\n')) {
+                        const QByteArray low = line.trimmed().toLower();
+                        if (low.startsWith("user-agent:"))
+                            seenUa = line.trimmed().mid(11).trimmed();
+                        else if (low.startsWith("range:"))
+                            seenRange = line.trimmed().mid(6).trimmed();
+                    }
+                    if (seenUa != "OrpheusTestUA/1.0") {
+                        s->write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        s->disconnectFromHost();
+                        return;
+                    }
+                    if (seenRange == "bytes=0-4") {
+                        const QByteArray slice = payload.mid(0, 5);
+                        s->write("HTTP/1.1 206 Partial Content\r\nContent-Type: audio/mp4\r\n"
+                                 "Content-Range: bytes 0-4/16\r\nContent-Length: 5\r\nConnection: close\r\n\r\n"
+                                 + slice);
+                    } else {
+                        s->write("HTTP/1.1 200 OK\r\nContent-Type: audio/mp4\r\nContent-Length: 16\r\n"
+                                 "Connection: close\r\n\r\n" + payload);
+                    }
+                    s->disconnectFromHost();
+                });
+            }
+        });
+
+        LocalStreamProxy proxy;
+        const QUrl remote(QStringLiteral("http://127.0.0.1:%1/audio.m4a").arg(upstream.serverPort()));
+        const QUrl proxied = proxy.registerStream(remote, QStringLiteral("OrpheusTestUA/1.0"));
+        QVERIFY(proxied.isValid());
+
+        auto doRequest = [](quint16 port, const QByteArray &raw) {
+            QTcpSocket client;
+            QByteArray resp;
+            QEventLoop loop;
+            QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+            QObject::connect(&client, &QTcpSocket::connected, &client, [&] { client.write(raw); });
+            QObject::connect(&client, &QTcpSocket::readyRead, &client, [&] { resp += client.readAll(); });
+            QObject::connect(&client, &QTcpSocket::disconnected, &loop, &QEventLoop::quit);
+            QObject::connect(&client, &QTcpSocket::errorOccurred, &loop, &QEventLoop::quit);
+            client.connectToHost(QHostAddress::LocalHost, port);
+            loop.exec();
+            resp += client.readAll();
+            return resp;
+        };
+
+        const QByteArray response = doRequest(
+            quint16(proxied.port()),
+            "GET " + proxied.path().toUtf8() + " HTTP/1.1\r\nHost: 127.0.0.1\r\nRange: bytes=0-4\r\n\r\n");
+        QVERIFY2(response.startsWith("HTTP/1.1 206"), response.constData());
+        QVERIFY2(response.endsWith("01234"), response.constData());
+        QCOMPARE(seenUa, QByteArray("OrpheusTestUA/1.0"));
+        QCOMPARE(seenRange, QByteArray("bytes=0-4"));
+
+        const QByteArray badResp = doRequest(
+            quint16(proxied.port()),
+            "GET /s/doesnotexist HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        QVERIFY2(badResp.startsWith("HTTP/1.1 404"), badResp.constData());
     }
 };
 

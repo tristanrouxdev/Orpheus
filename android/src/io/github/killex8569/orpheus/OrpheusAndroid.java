@@ -748,6 +748,32 @@ public class OrpheusAndroid {
         }
     }
 
+    public static void shutdownFromTaskRemoved(final Context ctx) {
+        final Context app = appContext(ctx);
+        main.post(() -> {
+            try {
+                if (OrpheusService.instance != null)
+                    OrpheusService.instance.finish();
+            } catch (Throwable ignore) {
+            }
+            try {
+                android.app.NotificationManager nm = app.getSystemService(android.app.NotificationManager.class);
+                if (nm != null)
+                    nm.cancel(1);
+            } catch (Throwable ignore) {
+            }
+            try {
+                setMulticastLock(app, false);
+            } catch (Throwable ignore) {
+            }
+            command("quit");
+            main.postDelayed(() -> {
+                android.os.Process.killProcess(android.os.Process.myPid());
+                System.exit(0);
+            }, 250);
+        });
+    }
+
     public static void moveTaskToBack(Context ctx) {
         if (ctx instanceof Activity) {
             final Activity activity = (Activity) ctx;

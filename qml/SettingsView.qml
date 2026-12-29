@@ -496,7 +496,7 @@ ScrollView {
                 columns: OTheme.mobile ? 1 : 2
                 columnSpacing: 12
                 Text { text: "Source par défaut"; color: OTheme.text; font.pixelSize: 14 }
-                Choice { key: "search_source"; options: [["youtube", "YouTube"], ["spotify", "Spotify (application développeur requise)"]] }
+                Choice { key: "search_source"; options: [["youtube", "YouTube"], ["spotify", "Spotify"]] }
             }
         }
 
@@ -623,8 +623,8 @@ ScrollView {
         Card {
             title: "Cache local & qualité"
             subtitle: "Le meilleur flux audio de YouTube (Opus ~130-160 kb/s, 256 kb/s avec YouTube Premium) est conservé tel quel, sans réencodage. Cache actuel : " + backend.cacheInfo + "."
-            Toggle { key: "auto_cache"; def: true; label: "Enregistrer les morceaux écoutés en local"
-                     help: "Chaque morceau est téléchargé une seule fois puis lu depuis le disque (rapide, sans réseau à la réécoute). Désactivé : streaming uniquement." }
+            Toggle { key: "auto_cache"; def: false; label: "Télécharger automatiquement les morceaux écoutés"
+                     help: "Désactivé par défaut : lecture instantanée en streaming. Les morceaux ne sont téléchargés que si vous cliquez sur Télécharger." }
             Toggle { key: "prefetch"; def: true; label: "Préparer le morceau suivant"
                      help: "Télécharge le prochain morceau de la file pendant l'écoute : transition instantanée." }
             Toggle { key: "import_download"; def: true; label: "Télécharger les morceaux importés" }

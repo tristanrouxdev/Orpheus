@@ -39,6 +39,7 @@ const QHash<QString, QString> &builtinHashes()
         {"fetchPlaylist", "21ea11a6ac75a5f3e01fd365d29c18e0a4a8b7dc09f89bbb5d73910190c6acaf"},
         {"libraryV3", "390c78e5b951029bad359785e69b07b536a509c581cbcd0aded5e5067f187455"},
         {"fetchLibraryTracks", "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240"},
+        {"searchDesktop", "75bbf6bfcfdf85b8fc828417bfad92b7cd66bf7f556d85670f4da8292373ebec"},
     };
     return h;
 }
@@ -660,5 +661,123 @@ void SpotifyWeb::libraryPage(bool flatten, std::shared_ptr<QList<RemotePlaylist>
             libraryPage(flatten, acc, next, cb);
         else
             cb(*acc, {});
+    });
+}
+
+QList<Track> parseSpotifyApiSearchTracks(const QJsonObject &root)
+{
+    QList<Track> out;
+    for (const QJsonValue &v : root.value(QLatin1String("tracks")).toObject().value(QLatin1String("items")).toArray()) {
+        const QJsonObject o = v.toObject();
+        if (o.isEmpty() || o.value(QLatin1String("is_local")).toBool())
+            continue;
+        const QString title = o.value(QLatin1String("name")).toString().trimmed();
+        if (title.isEmpty())
+            continue;
+        QStringList artists;
+        for (const QJsonValue &av : o.value(QLatin1String("artists")).toArray()) {
+            const QString n = av.toObject().value(QLatin1String("name")).toString().trimmed();
+            if (!n.isEmpty())
+                artists << n;
+        }
+        const QJsonObject album = o.value(QLatin1String("album")).toObject();
+        Track t;
+        t.title = title;
+        t.artist = artists.join(QStringLiteral(", "));
+        t.album = album.value(QLatin1String("name")).toString();
+        t.duration = o.value(QLatin1String("duration_ms")).toDouble() / 1000.0;
+        t.spotifyId = o.value(QLatin1String("id")).toString();
+        for (const QJsonValue &iv : album.value(QLatin1String("images")).toArray()) {
+            const QJsonObject img = iv.toObject();
+            if (t.thumbnail.isEmpty() || img.value(QLatin1String("width")).toInt() == 300)
+                t.thumbnail = img.value(QLatin1String("url")).toString();
+        }
+        out.append(t);
+    }
+    return out;
+}
+
+QList<Track> pathfinderSearchTracks(const QJsonObject &data)
+{
+    QList<Track> out;
+    const QJsonArray items = data.value(QLatin1String("searchV2"))
+                                 .toObject()
+                                 .value(QLatin1String("tracksV2"))
+                                 .toObject()
+                                 .value(QLatin1String("items"))
+                                 .toArray();
+    for (const QJsonValue &v : items) {
+        const QJsonObject d = v.toObject().value(QLatin1String("item")).toObject().value(QLatin1String("data")).toObject();
+        if (auto t = trackFrom(d, {}))
+            out.append(*t);
+    }
+    return out;
+}
+
+void SpotifyWeb::searchTracks(const QString &queryText, int limit, std::function<void(QList<Track>, QString)> cb)
+{
+    const QString qText = queryText.trimmed();
+    if (qText.isEmpty()) {
+        cb({}, {});
+        return;
+    }
+    const int cappedLimit = qBound(1, limit, 50);
+
+    auto fallbackPathfinder = [this, qText, cappedLimit, cb] {
+        const QJsonObject vars{
+            {"searchTerm", qText},
+            {"offset", 0},
+            {"limit", cappedLimit},
+            {"numberOfTopResults", 5},
+            {"includeAudiobooks", false},
+            {"includeArtistHasConcertsField", false},
+            {"includePreReleases", false},
+            {"includeLocalConcertsField", false},
+        };
+        query(QStringLiteral("searchDesktop"), vars, isConnected(), [cb](QJsonObject data, QString err) {
+            if (!err.isEmpty()) {
+                cb({}, err);
+                return;
+            }
+            cb(pathfinderSearchTracks(data), {});
+        });
+    };
+
+    token(isConnected(), false, [this, qText, cappedLimit, cb, fallbackPathfinder](Token tok, QString err) {
+        if (!err.isEmpty()) {
+            cb({}, err);
+            return;
+        }
+        QUrl url(QStringLiteral("https://api.spotify.com/v1/search"));
+        QUrlQuery q;
+        q.addQueryItem(QStringLiteral("q"), qText);
+        q.addQueryItem(QStringLiteral("type"), QStringLiteral("track"));
+        q.addQueryItem(QStringLiteral("limit"), QString::number(cappedLimit));
+        url.setQuery(q);
+        QNetworkRequest req(url);
+        req.setHeader(QNetworkRequest::UserAgentHeader, kUa);
+        req.setRawHeader("Accept", "application/json");
+        req.setRawHeader("App-Platform", "WebPlayer");
+        req.setRawHeader("Authorization", "Bearer " + tok.access.toLatin1());
+        if (!tok.clientId.isEmpty())
+            req.setRawHeader("Client-Id", tok.clientId.toLatin1());
+        QNetworkReply *r = m_net.get(req);
+        connect(r, &QNetworkReply::finished, this, [this, r, qText, cappedLimit, cb, fallbackPathfinder] {
+            r->deleteLater();
+            const int status = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QByteArray body = r->readAll();
+            if (status == 200) {
+                const QList<Track> parsed = parseSpotifyApiSearchTracks(parseJson(body));
+                if (!parsed.isEmpty()) {
+                    cb(parsed, {});
+                    return;
+                }
+            }
+            if (status == 401) {
+                token(isConnected(), true, [this, fallbackPathfinder](Token, QString) { fallbackPathfinder(); });
+                return;
+            }
+            fallbackPathfinder();
+        });
     });
 }

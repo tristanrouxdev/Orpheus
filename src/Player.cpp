@@ -8,8 +8,6 @@
 
 namespace {
 
-// Délai avant de basculer en streaming si le téléchargement prioritaire traîne.
-constexpr int kStreamFallbackMs = 1800;
 constexpr int kMaxPreCache = 8;
 constexpr qint64 kPreCacheTtlSecs = 2 * 3600;
 
@@ -188,22 +186,16 @@ void Player::load(int index, bool resetRetry)
     if (auto pre = takePreStream(t.id)) {
         qInfo() << "lecture immédiate du flux préparé";
         loadFile(pre->first, "stream", pre->second);
-        if (m_db->settingBool("auto_cache", true) && !m_browseOnly.contains(t.id) && t.duration < 20 * 60)
+        if (m_db->settingBool("auto_cache", false) && !m_browseOnly.contains(t.id) && t.duration < 20 * 60)
             m_dl->enqueue(t.id);
         return;
     }
-    // Arrête le morceau précédent pendant le chargement.
+    // Lecture immédiate en streaming (sans attendre de téléchargement).
     m_engine->stop();
     m_source.clear();
-    if (m_db->settingBool("auto_cache", true)) {
-        // Un seul transfert : on télécharge en priorité puis on lit le fichier.
-        m_waitingDownload = t.id;
-        setStatus(QStringLiteral("Téléchargement…"));
-        m_dl->prioritize(t.id);
-        m_streamFallback.start(kStreamFallbackMs);
-    } else {
-        startStreaming(m_generation);
-    }
+    startStreaming(m_generation);
+    if (m_db->settingBool("auto_cache", false) && !m_browseOnly.contains(t.id) && t.duration < 20 * 60)
+        m_dl->enqueue(t.id);
 }
 
 void Player::onDownloadFinished(qint64 trackId, bool ok, const QString &error)
@@ -393,9 +385,9 @@ void Player::prefetchNext()
         const Track &next = m_queue[nextIdx];
         if (next.isLocal() || next.isDeviceLocal())
             continue;
-        // Pré-résolution du flux pour une transition instantanée, même si le téléchargement n'est pas fini.
+        // Pré-résolution du flux pour une transition instantanée (sans téléchargement forcé).
         preResolve(next);
-        if (offset == 1 && !m_browseOnly.contains(next.id) && m_db->settingBool("auto_cache", true)
+        if (offset == 1 && !m_browseOnly.contains(next.id) && m_db->settingBool("auto_cache", false)
             && next.duration < 20 * 60) {
             m_dl->enqueue(next.id);
         }
@@ -556,9 +548,9 @@ void Player::enqueue(const Track &t, bool playNext)
                 }
         m_unshuffled.insert(at, t);
     }
-    // Ajouté exprès par l'utilisateur : téléchargé d'avance comme une playlist.
+    // Ajouté exprès par l'utilisateur : téléchargé d'avance uniquement si le cache auto est activé.
     m_browseOnly.remove(t.id);
-    if (m_db->settingBool("prefetch", true) && m_db->settingBool("auto_cache", true))
+    if (m_db->settingBool("prefetch", true) && m_db->settingBool("auto_cache", false))
         m_dl->enqueue(t.id);
     bumpQueue();
 }

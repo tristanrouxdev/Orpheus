@@ -8,6 +8,7 @@
 
 #include "AudioEngine.h"
 #include "Database.h"
+#include "LocalStreamProxy.h"
 #ifdef Q_OS_ANDROID
 #include "AndroidBridge.h"
 #endif
@@ -94,9 +95,9 @@ public:
 
     // shortcut: titre et User-Agent ignorés (QMediaPlayer n'a pas d'en-têtes HTTP) ; la
     // lecture passe surtout par le fichier téléchargé, le flux n'est qu'un repli.
-    bool load(const QString &target, const QString &, const QString &, bool paused) override
+    bool load(const QString &target, const QString &, const QString &userAgent, bool paused) override
     {
-        const QUrl url = target.contains(QLatin1String("://")) ? QUrl(target) : QUrl::fromLocalFile(target);
+        QUrl url = target.contains(QLatin1String("://")) ? QUrl(target) : QUrl::fromLocalFile(target);
         if (!url.isValid())
             return false;
         ++m_loadSeq;
@@ -105,6 +106,13 @@ public:
             ensureRoute();
         m_active = false;  // pas de signal pour le morceau remplacé
         m_player.stop();
+        m_proxy.clear();
+        const QString scheme = url.scheme().toLower();
+        if (!userAgent.isEmpty() && (scheme == QLatin1String("https") || scheme == QLatin1String("http"))) {
+            const QUrl proxied = m_proxy.registerStream(url, userAgent);
+            if (proxied.isValid())
+                url = proxied;
+        }
         m_started = false;
         m_active = true;
         m_player.setSource(url);
@@ -119,6 +127,7 @@ public:
         m_active = false;
         m_started = false;
         m_player.stop();
+        m_proxy.clear();
     }
 
     void setPaused(bool paused) override
@@ -223,6 +232,7 @@ private:
 
     Database *m_db = nullptr;
     QMediaDevices m_mediaDevices;
+    LocalStreamProxy m_proxy;
     QAudioOutput m_output;  // déclarée avant : détruite après le lecteur qui l'utilise
     QMediaPlayer m_player;
     QString m_selectedDeviceId;

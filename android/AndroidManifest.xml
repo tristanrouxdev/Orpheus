@@ -78,6 +78,12 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
+        <!-- Détecte la fermeture par swipe dans les applications récentes pour quitter proprement. -->
+        <service
+            android:name="io.github.killex8569.orpheus.OrpheusTaskWatcher"
+            android:exported="false"
+            android:stopWithTask="false" />
+
         <!-- Reprise de la lecture : garde les commandes multimédias après une longue pause. -->
         <service
             android:name="io.github.killex8569.orpheus.OrpheusBrowser"

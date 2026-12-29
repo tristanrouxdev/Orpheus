@@ -222,6 +222,12 @@ public class OrpheusService extends Service {
     }
 
     @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        OrpheusAndroid.shutdownFromTaskRemoved(this);
+        super.onTaskRemoved(rootIntent);
+    }
+
+    @Override
     public void onDestroy() {
         instance = null;
         if (noisyReceiver != null) {

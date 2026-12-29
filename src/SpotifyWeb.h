@@ -39,6 +39,8 @@ public:
     void likedTracks(std::function<void(QString name, QList<Track>, QString error)> cb);
     // Morceaux d'une playlist : privée si le compte connecté y a accès, sinon publique.
     void playlistTracks(const QString &id, std::function<void(QString name, QList<Track>, QString error)> cb);
+    // Recherche de morceaux via la session web (fonctionne avec un compte gratuit, sans app développeur).
+    void searchTracks(const QString &queryText, int limit, std::function<void(QList<Track>, QString error)> cb);
 
 private:
     struct Token {
@@ -85,3 +87,5 @@ QHash<QString, QString> pathfinderHashes(const QString &js);
 QList<Track> pathfinderPlaylistTracks(const QJsonObject &playlistV2, int *total, QString *name);
 QList<Track> pathfinderLikedTracks(const QJsonObject &tracksPage, int *total);
 QList<RemotePlaylist> pathfinderLibrary(const QJsonObject &libraryPage, int *total);
+QList<Track> parseSpotifyApiSearchTracks(const QJsonObject &root);
+QList<Track> pathfinderSearchTracks(const QJsonObject &data);

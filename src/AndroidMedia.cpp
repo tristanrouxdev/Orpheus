@@ -36,6 +36,10 @@ void JNICALL nativeCommand(JNIEnv *, jclass, jstring command)
                 b->cycleRepeat();
             else if (c.startsWith(QLatin1String("seek:")))
                 b->seek(c.mid(5).toDouble());
+            else if (c == QLatin1String("quit")) {
+                b->prepareShutdown();
+                QCoreApplication::quit();
+            }
         },
         Qt::QueuedConnection);
 }

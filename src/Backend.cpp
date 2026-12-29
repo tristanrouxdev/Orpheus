@@ -574,10 +574,16 @@ void Backend::search(const QString &text, const QString &source)
         finish({m_db.upsertTrack(t)}, {});
         return;
     }
-    if (source == "spotify")
-        m_spotify->search(q, finish);
-    else
+    if (source == "spotify") {
+        if (m_spotify->isConnected())
+            m_spotify->search(q, finish);
+        else if (m_spotifyWeb->isConnected())
+            m_spotifyWeb->searchTracks(q, 20, finish);
+        else
+            finish({}, QStringLiteral("Connectez votre compte Spotify dans les Paramètres pour rechercher sur Spotify."));
+    } else {
         m_yt->search(q, 20, finish);
+    }
 }
 
 void Backend::play(const QString &list, int row)
@@ -715,8 +721,8 @@ void Backend::trackAction(const QString &list, int row, const QString &action, c
             m_db.addToPlaylist(pid, r->id, author);
             if (isCollab)
                 m_collab->recordLocalAdd(pid, *r);
-            // Une playlist personnelle sert à garder les morceaux : on les télécharge.
-            if (m_db.settingBool("auto_cache", true))
+            // Téléchargement uniquement si le cache automatique est activé (sinon à la demande).
+            if (m_db.settingBool("auto_cache", false))
                 m_dl->enqueue(r->id);
             emit toast(QStringLiteral("Ajouté à « %1 »").arg(p ? p->name : QString()), false);
             refreshPlaylists();
@@ -1679,6 +1685,15 @@ void Backend::moveTaskToBack()
 #ifdef Q_OS_ANDROID
     AndroidBridge::moveTaskToBack();
 #endif
+}
+
+void Backend::prepareShutdown()
+{
+    if (m_jam)
+        m_jam->leave();
+    if (m_player)
+        m_player->stop();
+    m_db.checkpoint();
 }
 
 void Backend::refreshSafeArea()

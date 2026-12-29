@@ -60,6 +60,7 @@ add_library(orpheus_core STATIC
     src/Database.cpp
     src/Matcher.cpp
     src/InnerTube.cpp
+    src/LocalStreamProxy.cpp
     src/Downloader.cpp
     src/Spotify.cpp
     src/SpotifyWeb.cpp
