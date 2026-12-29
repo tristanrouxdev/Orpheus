@@ -407,6 +407,7 @@ private:
     bool m_searching = false;
     QString m_searchError, m_searchSource;
     quint64 m_searchSeq = 0;
+    quint64 m_playSeq = 0;
     quint64 m_placedLayout = 0;  // dernier état des playlists rangé sur le disque
     QString m_remoteError;
     bool m_remoteLoading = false;

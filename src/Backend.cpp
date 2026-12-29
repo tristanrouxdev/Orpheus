@@ -100,6 +100,7 @@ bool Backend::init(QString *error)
     connect(m_updates, &UpdateChecker::updateFound, this, [this](const QString &v) {
         emit toast(QStringLiteral("Mise à jour disponible : Orpheus %1 (onglet Mises à jour)").arg(v), false);
     });
+    connect(m_updates, &UpdateChecker::aboutToInstall, this, [this] { m_db.checkpoint(); });
     m_searchSource = m_db.setting("search_source", "youtube");
 
     connect(m_player, &Player::stateChanged, this, [this] {
@@ -624,13 +625,22 @@ void Backend::play(const QString &list, int row)
     }
     // Recherche : les résultats suivants déjà identifiés (YouTube) forment la file.
     QList<Track> context;
-    // (sans les vidéos de plus de 15 min : compilations, lives complets…).
+    // (sans les vidéos de plus de 20 min : compilations, lives complets…).
     for (int i = row + 1; i < m->count(); ++i)
-        if (!m->at(i)->ytId.isEmpty() && m->at(i)->duration < 15 * 60)
+        if (!m->at(i)->ytId.isEmpty() && m->at(i)->duration < 20 * 60)
             context.append(*m->at(i));
+    // Si on lance un des derniers résultats, compléter avec ceux d'avant pour garder une vraie suite.
+    if (context.size() < 3) {
+        for (int i = 0; i < row; ++i)
+            if (!m->at(i)->ytId.isEmpty() && m->at(i)->duration < 20 * 60)
+                context.append(*m->at(i));
+    }
     if (t->ytId.isEmpty())
         emit toast(QStringLiteral("Recherche de la meilleure source sur YouTube…"), false);
-    resolve(*t, [this, context](std::optional<Track> tr, QString err) {
+    const quint64 seq = ++m_playSeq;
+    resolve(*t, [this, seq, context](std::optional<Track> tr, QString err) {
+        if (seq != m_playSeq)
+            return;  // un clic plus récent a pris la priorité
         if (!tr) {
             emit toast(err, true);
             return;

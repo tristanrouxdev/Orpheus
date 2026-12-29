@@ -9,7 +9,9 @@
 namespace {
 
 // Délai avant de basculer en streaming si le téléchargement prioritaire traîne.
-constexpr int kStreamFallbackMs = 4500;
+constexpr int kStreamFallbackMs = 1800;
+constexpr int kMaxPreCache = 8;
+constexpr qint64 kPreCacheTtlSecs = 2 * 3600;
 
 }  // namespace
 
@@ -35,6 +37,10 @@ Player::Player(Database *db, Downloader *dl, YtDlp *yt, QObject *parent)
         m_loading = false;
         m_consecutiveErrors = 0;
         m_status.clear();
+        if (m_pendingSeek > 2.0) {
+            const double target = std::exchange(m_pendingSeek, -1.0);
+            m_engine->seek(target);
+        }
         emit stateChanged();
         prefetchNext();
     });
@@ -81,6 +87,8 @@ void Player::trackListening()
         return;
     }
     const double pos = position();
+    if (pos > 0)
+        m_lastKnownPos = pos;
     if (m_lastPos >= 0) {
         // Seule la lecture normale compte : un saut (avant ou arrière) est ignoré.
         const double delta = pos - m_lastPos;
@@ -153,8 +161,11 @@ void Player::load(int index, bool resetRetry)
     m_waitingDownload = 0;
     m_streamFallback.stop();
     m_loading = true;
-    if (resetRetry)
+    if (resetRetry) {
         m_retried = false;
+        m_pendingSeek = -1;
+    }
+    m_lastKnownPos = 0;
     // Toujours relire la base : le morceau a pu être téléchargé entre-temps.
     if (auto fresh = m_db->track(m_queue[index].id))
         m_queue[index] = *fresh;
@@ -173,13 +184,11 @@ void Player::load(int index, bool resetRetry)
         onPlaybackError(QStringLiteral("Fichier introuvable sur l'appareil"));
         return;
     }
-    // Flux préparé pendant le morceau précédent (résultat de recherche) : départ immédiat.
-    // Écouté pour de bon, il rejoint le cache en arrière-plan comme les autres.
-    if (m_pre.trackId == t.id && m_pre.at.secsTo(QDateTime::currentDateTimeUtc()) < 2 * 3600) {
-        const PreStream pre = std::exchange(m_pre, {});
+    // Flux préparé pendant le morceau précédent : départ quasi-instantané.
+    if (auto pre = takePreStream(t.id)) {
         qInfo() << "lecture immédiate du flux préparé";
-        loadFile(pre.url, "stream", pre.userAgent);
-        if (m_db->settingBool("auto_cache", true))
+        loadFile(pre->first, "stream", pre->second);
+        if (m_db->settingBool("auto_cache", true) && !m_browseOnly.contains(t.id) && t.duration < 20 * 60)
             m_dl->enqueue(t.id);
         return;
     }
@@ -254,6 +263,7 @@ void Player::loadFile(const QString &target, const QString &source, const QStrin
     m_db->markStarted(t->id);
     m_listenTrack = t->id;
     emit stateChanged();
+    prefetchNext();
 }
 
 void Player::onPlaybackError(const QString &msg)
@@ -261,9 +271,17 @@ void Player::onPlaybackError(const QString &msg)
     m_loading = false;
     qWarning() << "erreur de lecture :" << msg;
     const auto t = current();
-    // Fichier local corrompu, ou URL de flux expirée : une seule nouvelle tentative.
+    const double curPos = qMax(position(), m_lastKnownPos);
+    // Coupure dans les dernières secondes d'un morceau : passer au suivant plutôt que relancer à 0:00.
+    if (t && m_duration > 10.0 && curPos >= m_duration - 6.0) {
+        m_pendingSeek = -1;
+        advance(true);
+        return;
+    }
+    // Fichier local corrompu, ou URL de flux expirée : une seule nouvelle tentative à la même position.
     if (!m_retried && t) {
         m_retried = true;
+        m_pendingSeek = (curPos > 4.0) ? curPos : -1.0;
         if (m_source == "local") {
             m_dl->removeFile(t->id);
             if (auto fresh = m_db->track(t->id))
@@ -274,6 +292,7 @@ void Player::onPlaybackError(const QString &msg)
         }
         return;
     }
+    m_pendingSeek = -1;
     m_source.clear();
     setStatus({});
     emit errorOccurred(t ? QStringLiteral("« %1 » : %2").arg(t->title, msg) : msg);
@@ -323,35 +342,77 @@ void Player::advance(bool naturalEnd)
     }
 }
 
+std::optional<QPair<QString, QString>> Player::takePreStream(qint64 trackId)
+{
+    const auto it = m_preCache.find(trackId);
+    if (it == m_preCache.end())
+        return std::nullopt;
+    const PreStream pre = *it;
+    m_preCache.erase(it);
+    if (pre.url.isEmpty() || pre.at.secsTo(QDateTime::currentDateTimeUtc()) >= kPreCacheTtlSecs)
+        return std::nullopt;
+    return qMakePair(pre.url, pre.userAgent);
+}
+
+void Player::storePreStream(qint64 trackId, const QString &url, const QString &userAgent)
+{
+    if (url.isEmpty())
+        return;
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    for (auto it = m_preCache.begin(); it != m_preCache.end();) {
+        if (it->at.secsTo(now) >= kPreCacheTtlSecs)
+            it = m_preCache.erase(it);
+        else
+            ++it;
+    }
+    while (m_preCache.size() >= kMaxPreCache) {
+        auto oldest = m_preCache.begin();
+        for (auto it = m_preCache.begin(); it != m_preCache.end(); ++it)
+            if (it->at < oldest->at)
+                oldest = it;
+        m_preCache.erase(oldest);
+    }
+    m_preCache.insert(trackId, {url, userAgent, now});
+}
+
 void Player::prefetchNext()
 {
-    if (!m_db->settingBool("prefetch", true) || m_index + 1 >= m_queue.size())
+    if (!m_db->settingBool("prefetch", true) || m_queue.isEmpty() || m_index < 0)
         return;
-    const Track &next = m_queue[m_index + 1];
-    if (next.isLocal())
-        return;
-    // Résultat de recherche : on prépare seulement le flux (rien n'est téléchargé).
-    if (m_browseOnly.contains(next.id)) {
+    const int n = int(m_queue.size());
+    for (int offset = 1; offset <= 2; ++offset) {
+        int nextIdx = m_index + offset;
+        if (nextIdx >= n) {
+            if (m_repeat == RepeatAll && n > offset)
+                nextIdx %= n;
+            else
+                break;
+        }
+        if (nextIdx == m_index)
+            continue;
+        const Track &next = m_queue[nextIdx];
+        if (next.isLocal() || next.isDeviceLocal())
+            continue;
+        // Pré-résolution du flux pour une transition instantanée, même si le téléchargement n'est pas fini.
         preResolve(next);
-        return;
+        if (offset == 1 && !m_browseOnly.contains(next.id) && m_db->settingBool("auto_cache", true)
+            && next.duration < 20 * 60) {
+            m_dl->enqueue(next.id);
+        }
     }
-    // Pas de préchargement des vidéos très longues (compilations de plusieurs heures).
-    if (m_db->settingBool("auto_cache", true) && next.duration < 20 * 60)
-        m_dl->enqueue(next.id);
 }
 
 void Player::preResolve(const Track &t)
 {
-    if (t.ytId.isEmpty() || m_preResolving == t.id || m_pre.trackId == t.id)
+    if (t.ytId.isEmpty() || m_preResolving.contains(t.id) || m_preCache.contains(t.id))
         return;
-    m_preResolving = t.id;
+    m_preResolving.insert(t.id);
     m_yt->resolveStream(t.ytId, [this, id = t.id](QString url, QString ua, QString err) {
-        if (m_preResolving == id)
-            m_preResolving = 0;
+        m_preResolving.remove(id);
         if (!err.isEmpty() || url.isEmpty())
             return;  // le chargement normal prendra le relais
-        m_pre = {id, url, ua, QDateTime::currentDateTimeUtc()};
-        qInfo() << "flux du morceau suivant prêt (résultat de recherche, non téléchargé)";
+        storePreStream(id, url, ua);
+        qInfo() << "flux du morceau suivant prêt";
     });
 }
 
@@ -415,7 +476,9 @@ void Player::seek(double pos)
 {
     if (m_source.isEmpty())
         return;
-    m_engine->seek(qMax(0.0, pos));
+    const double clamped = qMax(0.0, pos);
+    m_lastKnownPos = clamped;
+    m_engine->seek(clamped);
 }
 
 void Player::setVolume(double v)

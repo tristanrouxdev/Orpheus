@@ -146,6 +146,8 @@ public:
     QSet<QString> allTrackedFilePaths() const;
     QSet<QString> allTrackYtIds() const;
     QString databasePath() const { return m_path; }
+    // Force l'écriture du journal WAL dans le fichier principal (avant une mise à jour).
+    void checkpoint();
     // Entretien SQLite : purge match_cache > 90j et jobs finis > 30j, checkpoint WAL, optimize (+ VACUUM optionnel).
     void maintenance(bool vacuum);
 

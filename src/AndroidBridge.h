@@ -54,6 +54,10 @@ void shareText(const QString &title, const QString &text);
 QString consumePendingDeepLink();
 // Lecture en arrière-plan : garantit le routage média (hors mode appel / haut-parleur forcé).
 void ensureMediaAudioRoute();
+// Sauvegarde persistante chiffrée des identifiants de session (survit aux mises à jour).
+void saveSessionSetting(const QString &key, const QString &value);
+QString loadSessionSetting(const QString &key);
+void removeSessionSetting(const QString &key);
 // Bouton Retour pendant la lecture : l'application passe en arrière-plan au lieu de quitter.
 void moveTaskToBack();
 

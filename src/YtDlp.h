@@ -4,7 +4,8 @@
 #include <QPointer>
 #ifndef Q_OS_IOS
 #include <QProcess>
-#else
+#endif
+#if defined(Q_OS_IOS) || defined(Q_OS_ANDROID)
 class InnerTube;
 class QNetworkAccessManager;
 #endif
@@ -90,7 +91,7 @@ private:
     QString m_jsRuntime;  // « deno:/chemin » ou « node:/chemin »
     QString m_cookiesBrowser;
     bool m_cookiesBroken = false;
-#ifdef Q_OS_IOS
+#if defined(Q_OS_IOS) || defined(Q_OS_ANDROID)
     InnerTube *m_innerTube = nullptr;
     QNetworkAccessManager *m_dlNet = nullptr;
 #endif

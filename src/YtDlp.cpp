@@ -17,7 +17,13 @@
 #include "Matcher.h"
 #include "Paths.h"
 #ifdef Q_OS_ANDROID
+#include <QImage>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QUrl>
 #include "AndroidBridge.h"
+#include "InnerTube.h"
 #endif
 
 namespace {
@@ -139,6 +145,9 @@ static const QString kManagedUrl = QStringLiteral("https://github.com/yt-dlp/yt-
 #endif
 
 YtDlp::YtDlp(const QString &managedDir, QObject *parent) : QObject(parent), m_managedDir(managedDir)
+#ifdef Q_OS_ANDROID
+    , m_innerTube(new InnerTube(this)), m_dlNet(new QNetworkAccessManager(this))
+#endif
 {
     redetect();
 }
@@ -390,19 +399,32 @@ void YtDlp::version(std::function<void(QString)> cb)
 
 void YtDlp::searchRaw(const QString &query, int limit, std::function<void(QList<Track>, QList<Matcher::Candidate>, QString)> cb)
 {
-    runJson({"--flat-playlist", "-J", QStringLiteral("ytsearch%1:%2").arg(limit).arg(query)}, 40000,
-            [cb](QJsonDocument doc, QString err) {
-                QList<Track> tracks;
-                QList<Matcher::Candidate> raws;
-                for (const QJsonValue &v : doc.object()["entries"].toArray()) {
-                    Matcher::Candidate raw;
-                    if (auto t = entryToTrack(v.toObject(), &raw)) {
-                        tracks.append(*t);
-                        raws.append(raw);
+    auto viaYtDlp = [this, query, limit, cb] {
+        runJson({"--flat-playlist", "-J", QStringLiteral("ytsearch%1:%2").arg(limit).arg(query)}, 40000,
+                [cb](QJsonDocument doc, QString err) {
+                    QList<Track> tracks;
+                    QList<Matcher::Candidate> raws;
+                    for (const QJsonValue &v : doc.object()["entries"].toArray()) {
+                        Matcher::Candidate raw;
+                        if (auto t = entryToTrack(v.toObject(), &raw)) {
+                            tracks.append(*t);
+                            raws.append(raw);
+                        }
                     }
-                }
-                cb(tracks, raws, err);
-            });
+                    cb(tracks, raws, err);
+                });
+    };
+#ifdef Q_OS_ANDROID
+    // Voie rapide native C++ (~200 ms sans démarrer Python), repli transparent sur yt-dlp.
+    m_innerTube->search(query, limit, [cb, viaYtDlp](QList<Track> tracks, QList<Matcher::Candidate> raws, QString err) {
+        if (err.isEmpty() && !tracks.isEmpty())
+            cb(tracks, raws, {});
+        else
+            viaYtDlp();
+    });
+    return;
+#endif
+    viaYtDlp();
 }
 
 void YtDlp::search(const QString &query, int limit, TracksCb cb)
@@ -488,136 +510,285 @@ void YtDlp::accountPlaylists(std::function<void(QList<RemotePlaylist>, QString)>
 
 void YtDlp::resolveStream(const QString &ytId, std::function<void(QString, QString, QString)> cb)
 {
-    const QStringList args{"-J", "--no-playlist", "-f", "bestaudio[acodec=opus]/bestaudio/best", watchUrl(ytId)};
-    auto done = [cb](QJsonDocument doc, QString err) {
-        if (!err.isEmpty()) {
-            cb({}, {}, err);
+    auto viaYtDlp = [this, ytId, cb] {
+        const QStringList args{"-J", "--no-playlist", "-f", "bestaudio[acodec=opus]/bestaudio/best", watchUrl(ytId)};
+        auto done = [cb](QJsonDocument doc, QString err) {
+            if (!err.isEmpty()) {
+                cb({}, {}, err);
+                return;
+            }
+            const QJsonObject o = doc.object();
+            QString url = str(o["url"]);
+            if (url.isEmpty())
+                url = str(o["requested_formats"].toArray().at(0).toObject()["url"]);
+            const QString ua = str(o["http_headers"].toObject()["User-Agent"]);
+            cb(url, ua, url.isEmpty() ? QStringLiteral("aucun flux audio disponible") : QString());
+        };
+        if (kFirstClient.isEmpty()) {
+            runJson(args, 60000, done);
             return;
         }
-        const QJsonObject o = doc.object();
-        QString url = str(o["url"]);
-        if (url.isEmpty())
-            url = str(o["requested_formats"].toArray().at(0).toObject()["url"]);
-        const QString ua = str(o["http_headers"].toObject()["User-Agent"]);
-        cb(url, ua, url.isEmpty() ? QStringLiteral("aucun flux audio disponible") : QString());
+        runJson(kFirstClient + args, 60000, [this, args, done](QJsonDocument doc, QString err) {
+            if (err.isEmpty())
+                done(doc, err);
+            else
+                runJson(args, 60000, done);
+        });
     };
-    if (kFirstClient.isEmpty()) {
-        runJson(args, 60000, done);
-        return;
-    }
-    runJson(kFirstClient + args, 60000, [this, args, done](QJsonDocument doc, QString err) {
-        if (err.isEmpty())
-            done(doc, err);
+#ifdef Q_OS_ANDROID
+    // Voie rapide native C++ (~250 ms, flux audio/mp4 AAC direct), repli transparent sur yt-dlp.
+    m_innerTube->resolveAudio(ytId, [cb, viaYtDlp](InnerTube::AudioStream s) {
+        if (!s.url.isEmpty())
+            cb(s.url, s.userAgent, {});
         else
-            runJson(args, 60000, done);
+            viaYtDlp();
     });
+    return;
+#endif
+    viaYtDlp();
 }
 
 YtDlp::CancelFn YtDlp::download(const QString &ytId, const QString &libraryDir, const QString &coversDir,
                                   std::function<void(double)> progress, std::function<void(DownloadResult, QString)> done)
 {
+    auto startYtDlpDownload = [this, ytId, libraryDir, coversDir, progress, done]() -> CancelFn {
 #ifdef Q_OS_ANDROID
-    // shortcut: sans fonction d'annulation renvoyée, ce téléchargement ne peut pas céder sa place à un autre ;
-    // à revoir si la décompression (quelques secondes, au démarrage) devenait longue.
-    if (m_androidInit) {
-        m_waiting.append([=, this] { download(ytId, libraryDir, coversDir, progress, done); });
-        return {};
-    }
+        if (m_androidInit) {
+            m_waiting.append([=, this] { download(ytId, libraryDir, coversDir, progress, done); });
+            return {};
+        }
 #endif
-    if (m_bin.isEmpty()) {
-        QTimer::singleShot(0, this, [done] { done({}, QStringLiteral("yt-dlp introuvable")); });
-        return {};
-    }
-    QStringList args = baseArgs();
-    // --print implique --quiet : --progress rétablit la progression.
-    args << "--no-playlist" << "--newline" << "--progress"
-         // Opus d'abord (le meilleur codec de YouTube), sinon le meilleur flux audio.
-         << "-f" << "bestaudio[acodec=opus]/bestaudio/best"
-         // Extraction sans conversion : aucun réencodage, aucune perte ajoutée.
-         << "-x" << "--embed-metadata"
-         << "--write-thumbnail" << "--convert-thumbnails" << "jpg"
-         << "--retries" << "3" << "--fragment-retries" << "3"
-         << "--progress-template" << "download:ORPHEUS_PROGRESS %(progress._percent_str)s"
-         << "--print" << "after_move:ORPHEUS_FILE %(filepath)s"
-         << "--print" << "after_move:ORPHEUS_META %(.{title,track,artist,album,duration,abr,acodec,channel,uploader})j"
-         << "-o" << (libraryDir + "/%(id)s.%(ext)s")
-         << "-o" << ("thumbnail:" + coversDir + "/%(id)s.%(ext)s")
-         << watchUrl(ytId);
+        if (m_bin.isEmpty()) {
+            QTimer::singleShot(0, this, [done] { done({}, QStringLiteral("yt-dlp introuvable")); });
+            return {};
+        }
+        QStringList args = baseArgs();
+        // --print implique --quiet : --progress rétablit la progression.
+        args << "--no-playlist" << "--newline" << "--progress"
+             // Opus d'abord (le meilleur codec de YouTube), sinon le meilleur flux audio.
+             << "-f" << "bestaudio[acodec=opus]/bestaudio/best"
+             // Extraction sans conversion : aucun réencodage, aucune perte ajoutée.
+             << "-x" << "--embed-metadata"
+             << "--write-thumbnail" << "--convert-thumbnails" << "jpg"
+             << "--retries" << "3" << "--fragment-retries" << "3"
+             << "--progress-template" << "download:ORPHEUS_PROGRESS %(progress._percent_str)s"
+             << "--print" << "after_move:ORPHEUS_FILE %(filepath)s"
+             << "--print" << "after_move:ORPHEUS_META %(.{title,track,artist,album,duration,abr,acodec,channel,uploader})j"
+             << "-o" << (libraryDir + "/%(id)s.%(ext)s")
+             << "-o" << ("thumbnail:" + coversDir + "/%(id)s.%(ext)s")
+             << watchUrl(ytId);
 
-    auto *p = new QProcess(this);
-    auto result = std::make_shared<DownloadResult>();
-    auto buffer = std::make_shared<QByteArray>();
-    auto finished = std::make_shared<bool>(false);
-    auto firstClient = std::make_shared<bool>(!kFirstClient.isEmpty());
-    auto timer = new QTimer(p);
-    timer->setSingleShot(true);
-    connect(timer, &QTimer::timeout, p, [p] { p->kill(); });
+        auto *p = new QProcess(this);
+        auto result = std::make_shared<DownloadResult>();
+        auto buffer = std::make_shared<QByteArray>();
+        auto finished = std::make_shared<bool>(false);
+        auto firstClient = std::make_shared<bool>(!kFirstClient.isEmpty());
+        auto timer = new QTimer(p);
+        timer->setSingleShot(true);
+        connect(timer, &QTimer::timeout, p, [p] { p->kill(); });
 
-    connect(p, &QProcess::readyReadStandardOutput, this, [p, result, buffer, progress] {
-        buffer->append(p->readAllStandardOutput());
-        qsizetype nl;
-        while ((nl = buffer->indexOf('\n')) >= 0) {
-            const QString line = QString::fromUtf8(buffer->left(nl)).trimmed();
-            buffer->remove(0, nl + 1);
-            if (line.startsWith(QLatin1String("ORPHEUS_PROGRESS"))) {
-                QString pct = line.mid(16).trimmed();
-                pct.remove('%');
-                bool ok = false;
-                const double v = pct.toDouble(&ok);
-                if (ok)
-                    progress(qBound(0.0, v, 100.0));
-            } else if (line.startsWith(QLatin1String("ORPHEUS_FILE "))) {
-                result->path = line.mid(13).trimmed();
-            } else if (line.startsWith(QLatin1String("ORPHEUS_META "))) {
-                const QJsonObject m = QJsonDocument::fromJson(line.mid(13).toUtf8()).object();
-                // Seules les vraies métadonnées musicales remplacent le titre affiché
-                // (sinon on garderait « Artiste - Titre (Official Video) »).
-                result->title = str(m["track"]);
-                result->artist = result->title.isEmpty() ? QString() : str(m["artist"]);
-                result->album = str(m["album"]);
-                result->duration = num(m["duration"]);
-                result->bitrate = num(m["abr"]);
-                result->codec = str(m["acodec"]);
-                result->rawTitle = str(m["title"]);
-                result->channel = str(m["channel"]).isEmpty() ? str(m["uploader"]) : str(m["channel"]);
+        connect(p, &QProcess::readyReadStandardOutput, this, [p, result, buffer, progress] {
+            buffer->append(p->readAllStandardOutput());
+            qsizetype nl;
+            while ((nl = buffer->indexOf('\n')) >= 0) {
+                const QString line = QString::fromUtf8(buffer->left(nl)).trimmed();
+                buffer->remove(0, nl + 1);
+                if (line.startsWith(QLatin1String("ORPHEUS_PROGRESS"))) {
+                    QString pct = line.mid(16).trimmed();
+                    pct.remove('%');
+                    bool ok = false;
+                    const double v = pct.toDouble(&ok);
+                    if (ok)
+                        progress(qBound(0.0, v, 100.0));
+                } else if (line.startsWith(QLatin1String("ORPHEUS_FILE "))) {
+                    result->path = line.mid(13).trimmed();
+                } else if (line.startsWith(QLatin1String("ORPHEUS_META "))) {
+                    const QJsonObject m = QJsonDocument::fromJson(line.mid(13).toUtf8()).object();
+                    // Seules les vraies métadonnées musicales remplacent le titre affiché
+                    // (sinon on garderait « Artiste - Titre (Official Video) »).
+                    result->title = str(m["track"]);
+                    result->artist = result->title.isEmpty() ? QString() : str(m["artist"]);
+                    result->album = str(m["album"]);
+                    result->duration = num(m["duration"]);
+                    result->bitrate = num(m["abr"]);
+                    result->codec = str(m["acodec"]);
+                    result->rawTitle = str(m["title"]);
+                    result->channel = str(m["channel"]).isEmpty() ? str(m["uploader"]) : str(m["channel"]);
+                }
             }
-        }
-    });
-    connect(p, &QProcess::finished, this, [=, this](int code, QProcess::ExitStatus st) {
-        if (*finished)
-            return;
-        const QString err = QString::fromUtf8(p->readAllStandardError());
-        if (st == QProcess::NormalExit && code != 0 && std::exchange(*firstClient, false)) {
-            startProcess(p, m_bin, args);  // même processus : l'annulation continue de marcher
-            return;
-        }
-        *finished = true;
-        p->deleteLater();
-        if (st != QProcess::NormalExit) {
-            done({}, QStringLiteral("téléchargement interrompu"));
-        } else if (code != 0) {
-            // Cookies illisibles : désactivés, le prochain essai automatique s'en passera.
-            dropBrokenCookies(err);
-            done({}, ytdlpError(err));
-        } else if (result->path.isEmpty() || !QFileInfo::exists(result->path)) {
-            done({}, QStringLiteral("fichier téléchargé introuvable"));
-        } else {
-            done(*result, {});
-        }
-    });
-    connect(p, &QProcess::errorOccurred, this, [=](QProcess::ProcessError e) {
-        if (e != QProcess::FailedToStart || *finished)
-            return;
-        *finished = true;
-        p->deleteLater();
-        done({}, QStringLiteral("impossible de lancer yt-dlp"));
-    });
-    startProcess(p, m_bin, kFirstClient + args);
-    timer->start(15 * 60 * 1000);
-    return [proc = QPointer<QProcess>(p)] {
-        if (proc)
-            proc->kill();
+        });
+        connect(p, &QProcess::finished, this, [=, this](int code, QProcess::ExitStatus st) {
+            if (*finished)
+                return;
+            const QString err = QString::fromUtf8(p->readAllStandardError());
+            if (st == QProcess::NormalExit && code != 0 && std::exchange(*firstClient, false)) {
+                startProcess(p, m_bin, args);  // même processus : l'annulation continue de marcher
+                return;
+            }
+            *finished = true;
+            p->deleteLater();
+            if (st != QProcess::NormalExit) {
+                done({}, QStringLiteral("téléchargement interrompu"));
+            } else if (code != 0) {
+                // Cookies illisibles : désactivés, le prochain essai automatique s'en passera.
+                dropBrokenCookies(err);
+                done({}, ytdlpError(err));
+            } else if (result->path.isEmpty() || !QFileInfo::exists(result->path)) {
+                done({}, QStringLiteral("fichier téléchargé introuvable"));
+            } else {
+                done(*result, {});
+            }
+        });
+        connect(p, &QProcess::errorOccurred, this, [=](QProcess::ProcessError e) {
+            if (e != QProcess::FailedToStart || *finished)
+                return;
+            *finished = true;
+            p->deleteLater();
+            done({}, QStringLiteral("impossible de lancer yt-dlp"));
+        });
+        startProcess(p, m_bin, kFirstClient + args);
+        timer->start(15 * 60 * 1000);
+        return [proc = QPointer<QProcess>(p)] {
+            if (proc)
+                proc->kill();
+        };
     };
+
+#ifdef Q_OS_ANDROID
+    // Voie rapide native C++ (téléchargement direct HTTPS .m4a sans Python/ffmpeg) avec repli yt-dlp.
+    struct DlState {
+        bool cancelled = false;
+        bool finished = false;
+        QPointer<QNetworkReply> reply;
+        QString partPath;
+        CancelFn fallbackCancel;
+    };
+    auto st = std::make_shared<DlState>();
+    st->partPath = libraryDir + QStringLiteral("/") + ytId + QStringLiteral(".m4a.part");
+
+    auto cancelFn = [st] {
+        if (st->finished || st->cancelled)
+            return;
+        st->cancelled = true;
+        if (st->reply)
+            st->reply->abort();
+        if (st->fallbackCancel)
+            st->fallbackCancel();
+        if (!st->partPath.isEmpty())
+            QFile::remove(st->partPath);
+    };
+
+    m_innerTube->resolveAudio(ytId, [this, st, ytId, libraryDir, coversDir, progress, done, startYtDlpDownload](InnerTube::AudioStream stream) {
+        if (st->cancelled) {
+            if (!st->finished) {
+                st->finished = true;
+                done({}, QStringLiteral("téléchargement interrompu"));
+            }
+            return;
+        }
+        if (stream.url.isEmpty() || stream.isHls) {
+            st->fallbackCancel = startYtDlpDownload();
+            return;
+        }
+        QDir().mkpath(libraryDir);
+        QDir().mkpath(coversDir);
+        const QString ext = stream.ext.isEmpty() ? QStringLiteral("m4a") : stream.ext;
+        const QString finalPath = libraryDir + QStringLiteral("/") + ytId + QStringLiteral(".") + ext;
+        st->partPath = finalPath + QStringLiteral(".part");
+        QFile::remove(st->partPath);
+
+        auto file = std::make_shared<QFile>(st->partPath);
+        if (!file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            st->fallbackCancel = startYtDlpDownload();
+            return;
+        }
+
+        // Pochette téléchargée en parallèle et compressée (max 512×512 JPEG q82).
+        const QString coverPath = coversDir + QStringLiteral("/") + ytId + QStringLiteral(".jpg");
+        if (!QFileInfo::exists(coverPath)) {
+            QNetworkRequest cReq(QUrl(thumbUrl(ytId)));
+            cReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+            cReq.setTransferTimeout(15000);
+            QNetworkReply *cReply = m_dlNet->get(cReq);
+            connect(cReply, &QNetworkReply::finished, this, [cReply, coverPath] {
+                cReply->deleteLater();
+                if (cReply->error() != QNetworkReply::NoError)
+                    return;
+                const QByteArray bytes = cReply->readAll();
+                if (bytes.size() < 512)
+                    return;
+                QImage img;
+                if (img.loadFromData(bytes)) {
+                    if (img.width() > 512 || img.height() > 512)
+                        img = img.scaled(512, 512, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                    img.save(coverPath, "JPEG", 82);
+                    return;
+                }
+                QFile cf(coverPath);
+                if (cf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                    cf.write(bytes);
+            });
+        }
+
+        QNetworkRequest req(QUrl(stream.url));
+        req.setHeader(QNetworkRequest::UserAgentHeader, stream.userAgent);
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        req.setTransferTimeout(180000);
+        QNetworkReply *reply = m_dlNet->get(req);
+        st->reply = reply;
+
+        connect(reply, &QNetworkReply::readyRead, this, [reply, file] {
+            if (file->isOpen())
+                file->write(reply->readAll());
+        });
+        connect(reply, &QNetworkReply::downloadProgress, this, [st, progress](qint64 received, qint64 total) {
+            if (st->cancelled || st->finished)
+                return;
+            if (total > 0)
+                progress(qBound(0.0, double(received) * 100.0 / double(total), 100.0));
+        });
+        connect(reply, &QNetworkReply::finished, this, [st, reply, file, finalPath, stream, done, startYtDlpDownload] {
+            if (file->isOpen()) {
+                file->write(reply->readAll());
+                file->flush();
+                file->close();
+            }
+            const auto err = reply->error();
+            reply->deleteLater();
+            st->reply = nullptr;
+            if (st->finished)
+                return;
+            if (st->cancelled) {
+                st->finished = true;
+                QFile::remove(st->partPath);
+                done({}, QStringLiteral("téléchargement interrompu"));
+                return;
+            }
+            if (err != QNetworkReply::NoError || QFileInfo(st->partPath).size() < 4096) {
+                QFile::remove(st->partPath);
+                st->fallbackCancel = startYtDlpDownload();
+                return;
+            }
+            QFile::remove(finalPath);
+            if (!QFile::rename(st->partPath, finalPath)) {
+                QFile::remove(st->partPath);
+                st->fallbackCancel = startYtDlpDownload();
+                return;
+            }
+            st->finished = true;
+            DownloadResult r;
+            r.path = finalPath;
+            r.codec = stream.codec.isEmpty() ? QStringLiteral("aac") : stream.codec;
+            r.bitrate = stream.bitrateKbps;
+            r.duration = stream.duration;
+            r.rawTitle = stream.title;
+            r.channel = stream.channel;
+            done(r, {});
+        });
+    });
+    return cancelFn;
+#endif
+    return startYtDlpDownload();
 }
 
 void YtDlp::browserCookie(const QString &browser, const QString &domain, const QString &name,

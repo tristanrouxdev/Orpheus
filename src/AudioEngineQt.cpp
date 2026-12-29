@@ -31,32 +31,61 @@ public:
         setVolume(volume);
 
         connect(&m_mediaDevices, &QMediaDevices::audioOutputsChanged, this, [this] {
+            m_routeEnsured = false;
             applyCurrentDevice();
             emit audioDevicesChanged();
         });
         connect(&m_player, &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus s) {
             if (!m_active)
                 return;
-            if ((s == QMediaPlayer::BufferedMedia || s == QMediaPlayer::LoadedMedia) && !m_started) {
-                m_started = true;
-                emit loaded();
-                emit restarted();
+            if (s == QMediaPlayer::BufferedMedia || s == QMediaPlayer::LoadedMedia) {
+                if (!m_desiredPaused && m_player.playbackState() != QMediaPlayer::PlayingState)
+                    m_player.play();
+                if (!m_started) {
+                    m_started = true;
+                    emit loaded();
+                    emit restarted();
+                }
             } else if (s == QMediaPlayer::EndOfMedia) {
+                const quint64 seq = m_loadSeq;
                 m_active = false;
-                emit finished(false, {});
+                QMetaObject::invokeMethod(
+                    this, [this, seq] {
+                        if (seq == m_loadSeq)
+                            emit finished(false, {});
+                    },
+                    Qt::QueuedConnection);
             } else if (s == QMediaPlayer::InvalidMedia) {
+                const quint64 seq = m_loadSeq;
+                const QString msg = m_player.errorString().isEmpty() ? QStringLiteral("fichier illisible") : m_player.errorString();
                 m_active = false;
-                emit finished(true, m_player.errorString().isEmpty() ? QStringLiteral("fichier illisible") : m_player.errorString());
+                QMetaObject::invokeMethod(
+                    this, [this, seq, msg] {
+                        if (seq == m_loadSeq)
+                            emit finished(true, msg);
+                    },
+                    Qt::QueuedConnection);
             }
         });
         connect(&m_player, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error e, const QString &msg) {
             if (!m_active || e == QMediaPlayer::NoError)
                 return;
+            const quint64 seq = m_loadSeq;
+            const QString err = msg.isEmpty() ? QStringLiteral("erreur de lecture") : msg;
             m_active = false;
-            emit finished(true, msg.isEmpty() ? QStringLiteral("erreur de lecture") : msg);
+            QMetaObject::invokeMethod(
+                this, [this, seq, err] {
+                    if (seq == m_loadSeq)
+                        emit finished(true, err);
+                },
+                Qt::QueuedConnection);
         });
-        connect(&m_player, &QMediaPlayer::playbackStateChanged, this,
-                [this](QMediaPlayer::PlaybackState s) { emit pausedChanged(s != QMediaPlayer::PlayingState); });
+        connect(&m_player, &QMediaPlayer::playbackStateChanged, this, [this](QMediaPlayer::PlaybackState s) {
+            // Évite les faux états « en pause » pendant le chargement initial d'un flux.
+            if (s != QMediaPlayer::PlayingState && !m_started && !m_desiredPaused)
+                return;
+            emit pausedChanged(s != QMediaPlayer::PlayingState);
+        });
         connect(&m_player, &QMediaPlayer::durationChanged, this, [this](qint64 ms) {
             if (ms > 0)
                 emit durationChanged(ms / 1000.0);
@@ -70,6 +99,8 @@ public:
         const QUrl url = target.contains(QLatin1String("://")) ? QUrl(target) : QUrl::fromLocalFile(target);
         if (!url.isValid())
             return false;
+        ++m_loadSeq;
+        m_desiredPaused = paused;
         if (!paused)
             ensureRoute();
         m_active = false;  // pas de signal pour le morceau remplacé
@@ -83,12 +114,16 @@ public:
 
     void stop() override
     {
+        ++m_loadSeq;
+        m_desiredPaused = true;
         m_active = false;
+        m_started = false;
         m_player.stop();
     }
 
     void setPaused(bool paused) override
     {
+        m_desiredPaused = paused;
         if (!paused)
             ensureRoute();
         paused ? m_player.pause() : m_player.play();
@@ -154,7 +189,10 @@ private:
     void ensureRoute()
     {
 #ifdef Q_OS_ANDROID
-        AndroidBridge::ensureMediaAudioRoute();
+        if (!m_routeEnsured) {
+            AndroidBridge::ensureMediaAudioRoute();
+            m_routeEnsured = true;
+        }
 #endif
         if (m_selectedDeviceId.isEmpty() || m_selectedDeviceId == QLatin1String("auto")) {
             const QAudioDevice def = QMediaDevices::defaultAudioOutput();
@@ -188,8 +226,11 @@ private:
     QAudioOutput m_output;  // déclarée avant : détruite après le lecteur qui l'utilise
     QMediaPlayer m_player;
     QString m_selectedDeviceId;
-    bool m_active = false;   // un morceau est chargé et ses signaux comptent
-    bool m_started = false;  // « loaded » déjà émis pour ce morceau
+    quint64 m_loadSeq = 0;
+    bool m_active = false;       // un morceau est chargé et ses signaux comptent
+    bool m_started = false;      // « loaded » déjà émis pour ce morceau
+    bool m_desiredPaused = true;
+    bool m_routeEnsured = false;
 };
 
 }  // namespace

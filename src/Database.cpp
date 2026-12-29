@@ -15,6 +15,8 @@
 #include "Matcher.h"
 #ifdef Q_OS_IOS
 #include "IosBridge.h"
+#elif defined(Q_OS_ANDROID)
+#include "AndroidBridge.h"
 #endif
 
 static const char *kConn = "orpheus";
@@ -171,14 +173,23 @@ const char *kSchema[] = {
     " created_at INTEGER NOT NULL)",
 };
 
-#ifdef Q_OS_IOS
-bool isSensitiveSetting(const QString &key)
+const char *const kSpotifySessionKeys[] = {
+    "spotify_sp_dc",
+    "spotify_sp_dc_source",
+    "spotify_access",
+    "spotify_refresh",
+    "spotify_expires",
+    "spotify_user",
+    "spotify_client_id",
+};
+
+bool isSpotifySessionKey(const QString &key)
 {
-    return key == QLatin1String("spotify_sp_dc")
-           || key == QLatin1String("spotify_access_token")
-           || key == QLatin1String("spotify_refresh_token");
+    for (const char *k : kSpotifySessionKeys)
+        if (key == QLatin1String(k))
+            return true;
+    return false;
 }
-#endif
 
 void restrictDbPermissions(const QString &path)
 {
@@ -262,7 +273,7 @@ bool Database::open(const QString &path, QString *error)
         const QString k = st.value(0).toString();
         const QString v = st.value(1).toString();
 #ifdef Q_OS_IOS
-        if (isSensitiveSetting(k)) {
+        if (isSpotifySessionKey(k)) {
             if (!v.isEmpty() && IosBridge::keychainSet(k, v))
                 exec(d, "DELETE FROM settings WHERE key = ?", {k});
             m_settings.insert(k, v);
@@ -272,13 +283,31 @@ bool Database::open(const QString &path, QString *error)
         m_settings.insert(k, v);
     }
 #ifdef Q_OS_IOS
-    for (const QString &k : {QStringLiteral("spotify_sp_dc"), QStringLiteral("spotify_access_token"),
-                             QStringLiteral("spotify_refresh_token")}) {
+    for (const char *rawKey : kSpotifySessionKeys) {
+        const QString k = QString::fromLatin1(rawKey);
         if (!m_settings.contains(k)) {
             if (const QString v = IosBridge::keychainGet(k); !v.isEmpty())
                 m_settings.insert(k, v);
         }
     }
+#elif defined(Q_OS_ANDROID)
+    // Synchronisation bidirectionnelle avec le coffre chiffré Android (survit aux mises à jour).
+    bool restored = false;
+    for (const char *rawKey : kSpotifySessionKeys) {
+        const QString k = QString::fromLatin1(rawKey);
+        const QString dbVal = m_settings.value(k);
+        if (!dbVal.isEmpty()) {
+            AndroidBridge::saveSessionSetting(k, dbVal);
+        } else if (const QString backupVal = AndroidBridge::loadSessionSetting(k); !backupVal.isEmpty()) {
+            m_settings.insert(k, backupVal);
+            exec(d,
+                 "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                 {k, backupVal});
+            restored = true;
+        }
+    }
+    if (restored)
+        checkpoint();
 #endif
     // Ordre des playlists choisi par l'utilisateur (ajouté en 1.0.2) ; les playlists
     // existantes gardent leur ordre d'origine (« Cache local », puis ordre alphabétique).
@@ -334,27 +363,39 @@ void Database::setSetting(const QString &key, const QString &value)
     if (const auto it = m_settings.constFind(key); it != m_settings.cend() && *it == value)
         return;
     m_settings.insert(key, value);
+    const bool sessionKey = isSpotifySessionKey(key);
 #ifdef Q_OS_IOS
-    if (isSensitiveSetting(key)) {
+    if (sessionKey) {
         if (IosBridge::keychainSet(key, value)) {
             exec(db(), "DELETE FROM settings WHERE key = ?", {key});
             return;
         }
     }
+#elif defined(Q_OS_ANDROID)
+    if (sessionKey)
+        AndroidBridge::saveSessionSetting(key, value);
 #endif
     exec(db(), "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
          {key, value});
+    if (sessionKey)
+        checkpoint();
 }
 
 void Database::removeSetting(const QString &key)
 {
     if (!m_settings.remove(key))
         return;
+    const bool sessionKey = isSpotifySessionKey(key);
 #ifdef Q_OS_IOS
-    if (isSensitiveSetting(key))
+    if (sessionKey)
         IosBridge::keychainRemove(key);
+#elif defined(Q_OS_ANDROID)
+    if (sessionKey)
+        AndroidBridge::removeSessionSetting(key);
 #endif
     exec(db(), "DELETE FROM settings WHERE key = ?", {key});
+    if (sessionKey)
+        checkpoint();
 }
 
 // ---------- Morceaux ----------
@@ -758,6 +799,12 @@ QSet<QString> Database::allTrackYtIds() const
     while (q.next())
         out.insert(q.value(0).toString());
     return out;
+}
+
+void Database::checkpoint()
+{
+    exec(db(), "PRAGMA wal_checkpoint(TRUNCATE)");
+    restrictDbPermissions(m_path);
 }
 
 void Database::maintenance(bool vacuum)

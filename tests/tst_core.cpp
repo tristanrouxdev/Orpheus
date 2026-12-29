@@ -1517,6 +1517,49 @@ private slots:
         model.updateTrack(t1);
         QVERIFY(model.data(model.index(0), TrackModel::CoverRole).toString().startsWith(QLatin1String("file://")));
     }
+
+    void spotifySessionPersistenceCheckpoint()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.path() + "/session.db";
+
+        {
+            Database db;
+            QString err;
+            QVERIFY2(db.open(dbPath, &err), qPrintable(err));
+            db.setSetting("spotify_sp_dc", "AQB_test_cookie_value");
+            db.setSetting("spotify_sp_dc_source", "Orpheus");
+            db.setSetting("spotify_access", "acc_123");
+            db.setSetting("spotify_refresh", "ref_456");
+            db.setSetting("spotify_expires", "9999999999");
+            db.setSetting("spotify_user", "Tristan");
+            db.checkpoint();
+        }
+        QSqlDatabase::removeDatabase("orpheus");
+
+        {
+            Database db;
+            QString err;
+            QVERIFY2(db.open(dbPath, &err), qPrintable(err));
+            QCOMPARE(db.setting("spotify_sp_dc"), QStringLiteral("AQB_test_cookie_value"));
+            QCOMPARE(db.setting("spotify_sp_dc_source"), QStringLiteral("Orpheus"));
+            QCOMPARE(db.setting("spotify_access"), QStringLiteral("acc_123"));
+            QCOMPARE(db.setting("spotify_refresh"), QStringLiteral("ref_456"));
+            QCOMPARE(db.setting("spotify_expires"), QStringLiteral("9999999999"));
+            QCOMPARE(db.setting("spotify_user"), QStringLiteral("Tristan"));
+            db.removeSetting("spotify_sp_dc");
+            db.checkpoint();
+        }
+        QSqlDatabase::removeDatabase("orpheus");
+
+        {
+            Database db;
+            QString err;
+            QVERIFY2(db.open(dbPath, &err), qPrintable(err));
+            QCOMPARE(db.setting("spotify_sp_dc"), QString());
+        }
+    }
 };
 
 QTEST_GUILESS_MAIN(CoreTest)

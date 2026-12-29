@@ -190,6 +190,31 @@ void ensureMediaAudioRoute()
     QJniObject::callStaticMethod<void>(kClass, "ensureMediaAudioRoute", "(Landroid/content/Context;)V", ctx.object());
 }
 
+void saveSessionSetting(const QString &key, const QString &value)
+{
+    const QJniObject ctx = QNativeInterface::QAndroidApplication::context();
+    QJniObject::callStaticMethod<void>(
+        kClass, "saveSessionSetting", "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V",
+        ctx.object(), QJniObject::fromString(key).object<jstring>(), QJniObject::fromString(value).object<jstring>());
+}
+
+QString loadSessionSetting(const QString &key)
+{
+    const QJniObject ctx = QNativeInterface::QAndroidApplication::context();
+    return QJniObject::callStaticObjectMethod(
+               kClass, "loadSessionSetting", "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
+               ctx.object(), QJniObject::fromString(key).object<jstring>())
+        .toString();
+}
+
+void removeSessionSetting(const QString &key)
+{
+    const QJniObject ctx = QNativeInterface::QAndroidApplication::context();
+    QJniObject::callStaticMethod<void>(
+        kClass, "removeSessionSetting", "(Landroid/content/Context;Ljava/lang/String;)V",
+        ctx.object(), QJniObject::fromString(key).object<jstring>());
+}
+
 void moveTaskToBack()
 {
     const QJniObject ctx = QNativeInterface::QAndroidApplication::context();

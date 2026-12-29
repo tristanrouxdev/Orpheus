@@ -87,6 +87,7 @@ signals:
     void changed();
     void channelChanged(const QString &channel);
     void updateFound(const QString &version);
+    void aboutToInstall();
 
 private:
     void checkStableRelease();

@@ -7,6 +7,7 @@ import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
@@ -23,6 +24,9 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.Settings;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
 import android.util.Size;
 import androidx.core.content.FileProvider;
 import android.view.WindowManager;
@@ -45,7 +49,12 @@ import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
+import java.security.KeyStore;
 import java.security.MessageDigest;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -634,6 +643,107 @@ public class OrpheusAndroid {
                 if (hasExternal && am.isSpeakerphoneOn())
                     am.setSpeakerphoneOn(false);
             }
+        } catch (Throwable ignore) {
+        }
+    }
+
+    // ---------- Stockage persistant chiffré des sessions (AndroidKeyStore + SharedPreferences) ----------
+
+    private static final String SESSION_PREFS = "orpheus_session";
+    private static final String SESSION_KEY_ALIAS = "orpheus_session_aes";
+
+    private static SecretKey getOrCreateSessionKey() {
+        try {
+            KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            if (ks.containsAlias(SESSION_KEY_ALIAS)) {
+                KeyStore.Entry entry = ks.getEntry(SESSION_KEY_ALIAS, null);
+                if (entry instanceof KeyStore.SecretKeyEntry)
+                    return ((KeyStore.SecretKeyEntry) entry).getSecretKey();
+            }
+            KeyGenerator kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+            kg.init(new KeyGenParameterSpec.Builder(
+                        SESSION_KEY_ALIAS,
+                        KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .setKeySize(256)
+                        .build());
+            return kg.generateKey();
+        } catch (Throwable ignore) {
+            return null;
+        }
+    }
+
+    public static void saveSessionSetting(Context ctx, String key, String value) {
+        if (key == null || key.isEmpty())
+            return;
+        try {
+            SharedPreferences prefs = appContext(ctx).getSharedPreferences(SESSION_PREFS, Context.MODE_PRIVATE);
+            if (value == null || value.isEmpty()) {
+                prefs.edit().remove(key).commit();
+                return;
+            }
+            String stored = null;
+            SecretKey secret = getOrCreateSessionKey();
+            if (secret != null) {
+                try {
+                    Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+                    c.init(Cipher.ENCRYPT_MODE, secret);
+                    byte[] iv = c.getIV();
+                    byte[] ct = c.doFinal(value.getBytes(StandardCharsets.UTF_8));
+                    byte[] combined = new byte[iv.length + ct.length];
+                    System.arraycopy(iv, 0, combined, 0, iv.length);
+                    System.arraycopy(ct, 0, combined, iv.length, ct.length);
+                    stored = "enc:" + Base64.encodeToString(combined, Base64.NO_WRAP);
+                } catch (Throwable ignore) {
+                    stored = null;
+                }
+            }
+            if (stored == null)
+                stored = "raw:" + Base64.encodeToString(value.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+            prefs.edit().putString(key, stored).commit();
+        } catch (Throwable ignore) {
+        }
+    }
+
+    public static String loadSessionSetting(Context ctx, String key) {
+        if (key == null || key.isEmpty())
+            return "";
+        try {
+            SharedPreferences prefs = appContext(ctx).getSharedPreferences(SESSION_PREFS, Context.MODE_PRIVATE);
+            String stored = prefs.getString(key, "");
+            if (stored == null || stored.isEmpty())
+                return "";
+            if (stored.startsWith("enc:")) {
+                SecretKey secret = getOrCreateSessionKey();
+                if (secret == null)
+                    return "";
+                byte[] combined = Base64.decode(stored.substring(4), Base64.NO_WRAP);
+                if (combined.length <= 12)
+                    return "";
+                byte[] iv = new byte[12];
+                byte[] ct = new byte[combined.length - 12];
+                System.arraycopy(combined, 0, iv, 0, 12);
+                System.arraycopy(combined, 12, ct, 0, ct.length);
+                Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+                c.init(Cipher.DECRYPT_MODE, secret, new GCMParameterSpec(128, iv));
+                return new String(c.doFinal(ct), StandardCharsets.UTF_8);
+            }
+            if (stored.startsWith("raw:"))
+                return new String(Base64.decode(stored.substring(4), Base64.NO_WRAP), StandardCharsets.UTF_8);
+            return "";
+        } catch (Throwable ignore) {
+            return "";
+        }
+    }
+
+    public static void removeSessionSetting(Context ctx, String key) {
+        if (key == null || key.isEmpty())
+            return;
+        try {
+            SharedPreferences prefs = appContext(ctx).getSharedPreferences(SESSION_PREFS, Context.MODE_PRIVATE);
+            prefs.edit().remove(key).commit();
         } catch (Throwable ignore) {
         }
     }

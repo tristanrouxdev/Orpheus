@@ -109,6 +109,8 @@ private:
     void advance(bool naturalEnd);
     void prefetchNext();
     void preResolve(const Track &t);
+    std::optional<QPair<QString, QString>> takePreStream(qint64 trackId);
+    void storePreStream(qint64 trackId, const QString &url, const QString &userAgent);
     void setStatus(const QString &s);
     void bumpQueue();
     void trackListening();
@@ -149,12 +151,14 @@ private:
     double m_lastPos = -1;
     qint64 m_playRow = 0;       // ligne de l'historique, une fois l'écoute comptée
     double m_savedListened = 0;
+    double m_lastKnownPos = 0;
+    double m_pendingSeek = -1;
     // Résultats de recherche dans la file : flux préparé au lieu d'un téléchargement.
     QSet<qint64> m_browseOnly;
     struct PreStream {
-        qint64 trackId = 0;
         QString url, userAgent;
         QDateTime at;
-    } m_pre;
-    qint64 m_preResolving = 0;
+    };
+    QHash<qint64, PreStream> m_preCache;
+    QSet<qint64> m_preResolving;
 };

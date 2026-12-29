@@ -422,6 +422,7 @@ void UpdateChecker::cancelDownload()
 void UpdateChecker::launchInstall(const QString &apkPath)
 {
 #ifdef Q_OS_ANDROID
+    emit aboutToInstall();
     const QString res = AndroidBridge::installApk(apkPath);
     if (res == QLatin1String("ok")) {
         m_pendingApkPath.clear();
