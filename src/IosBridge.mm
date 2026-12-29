@@ -233,12 +233,15 @@ void configureAudioSession(bool activate)
 {
     AVAudioSession *session = [AVAudioSession sharedInstance];
     NSError *err = nil;
-    [session setCategory:AVAudioSessionCategoryPlayback
-                    mode:AVAudioSessionModeDefault
-                 options:0
-                   error:&err];
-    if (err)
-        NSLog(@"Orpheus AVAudioSession setCategory error: %@", err.localizedDescription);
+    if (![session.category isEqualToString:AVAudioSessionCategoryPlayback]
+        || ![session.mode isEqualToString:AVAudioSessionModeDefault]) {
+        [session setCategory:AVAudioSessionCategoryPlayback
+                        mode:AVAudioSessionModeDefault
+                     options:0
+                       error:&err];
+        if (err)
+            NSLog(@"Orpheus AVAudioSession setCategory error: %@", err.localizedDescription);
+    }
     // Garantit que le son n'est jamais forcé sur le haut-parleur interne quand un casque/BT est branché.
     err = nil;
     [session overrideOutputAudioPort:AVAudioSessionPortOverrideNone error:&err];
@@ -273,20 +276,20 @@ void showAudioOutputPicker()
         UIViewController *presenter = topViewController();
         if (!presenter || !presenter.view)
             return;
-        AVRoutePickerView *picker = [[AVRoutePickerView alloc] initWithFrame:CGRectMake(0, 0, 1, 1)];
-        picker.alpha = 0.01;
-        picker.prioritizesVideoDevices = NO;
-        [presenter.view addSubview:picker];
-        for (UIView *sub in picker.subviews) {
+        // Conserve l'instance pour qu'iOS ne ferme pas la feuille AirPlay/sortie audio prématurément.
+        static AVRoutePickerView *g_routePicker = nil;
+        if (g_routePicker)
+            [g_routePicker removeFromSuperview];
+        g_routePicker = [[AVRoutePickerView alloc] initWithFrame:CGRectMake(0, 0, 1, 1)];
+        g_routePicker.alpha = 0.01;
+        g_routePicker.prioritizesVideoDevices = NO;
+        [presenter.view addSubview:g_routePicker];
+        for (UIView *sub in g_routePicker.subviews) {
             if ([sub isKindOfClass:[UIButton class]]) {
                 [(UIButton *)sub sendActionsForControlEvents:UIControlEventTouchUpInside];
                 break;
             }
         }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{
-                           [picker removeFromSuperview];
-                       });
     });
 }
 
