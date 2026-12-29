@@ -41,6 +41,8 @@ const QHash<QString, QString> &builtinHashes()
         {"fetchLibraryTracks", "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240"},
         {"searchTracks", "b02683192a98dde7966b5e6655a79eeb62713eab703eda9902c932818dd52751"},
         {"searchDesktop", "dd4baf2c2759133c5422531bda654eadd8363589991778e0496abb8b9d9a40bc"},
+        {"queryArtistOverview", "eafb1620d783ece118e72fbfede2b0064483e029d3c1aafafa1c2de0e25a89e7"},
+        {"getAlbum", "0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f"},
     };
     return h;
 }
@@ -91,7 +93,100 @@ QJsonObject parseJson(const QByteArray &body)
     return QJsonDocument::fromJson(body).object();
 }
 
+QString pickImageUrl(const QJsonArray &sources, int preferredWidth)
+{
+    QString fallback;
+    QString best;
+    int bestDiff = 1 << 20;
+    for (const QJsonValue &sv : sources) {
+        const QJsonObject s = sv.toObject();
+        const QString url = s.value(QLatin1String("url")).toString().trimmed();
+        if (url.isEmpty())
+            continue;
+        if (fallback.isEmpty())
+            fallback = url;
+        const int w = s.value(QLatin1String("width")).toInt();
+        if (w <= 0)
+            continue;
+        const int diff = std::abs(w - preferredWidth);
+        if (diff < bestDiff) {
+            bestDiff = diff;
+            best = url;
+        }
+    }
+    return best.isEmpty() ? fallback : best;
+}
+
+QString releaseTypeLabel(const QString &rawType)
+{
+    const QString low = rawType.trimmed().toLower();
+    if (low == QLatin1String("single"))
+        return QStringLiteral("Single");
+    if (low == QLatin1String("ep"))
+        return QStringLiteral("EP");
+    if (low == QLatin1String("compilation"))
+        return QStringLiteral("Compilation");
+    return QStringLiteral("Album");
+}
+
+QString spotifyIdFromUri(const QString &uri, QLatin1String prefix)
+{
+    if (!uri.startsWith(prefix))
+        return {};
+    return uri.section(':', -1).trimmed();
+}
+
+QString joinArtistNames(const QJsonArray &artistItems, QString *firstArtistId = nullptr)
+{
+    QStringList names;
+    for (const QJsonValue &av : artistItems) {
+        const QJsonObject a = av.toObject();
+        const QString n = a.value(QLatin1String("profile")).toObject().value(QLatin1String("name")).toString().trimmed();
+        if (!n.isEmpty())
+            names << n;
+        if (firstArtistId && firstArtistId->isEmpty()) {
+            const QString id = spotifyIdFromUri(a.value(QLatin1String("uri")).toString(), QLatin1String("spotify:artist:"));
+            if (!id.isEmpty())
+                *firstArtistId = id;
+        }
+    }
+    return names.join(QStringLiteral(", "));
+}
+
 }  // namespace
+
+QVariantMap SpotifyArtistSummary::toMap() const
+{
+    return {
+        {QStringLiteral("id"), id},
+        {QStringLiteral("name"), name},
+        {QStringLiteral("image"), image},
+    };
+}
+
+QVariantMap SpotifyAlbumSummary::toMap() const
+{
+    return {
+        {QStringLiteral("id"), id},
+        {QStringLiteral("name"), name},
+        {QStringLiteral("artist"), artist},
+        {QStringLiteral("artistId"), artistId},
+        {QStringLiteral("cover"), cover},
+        {QStringLiteral("year"), year},
+        {QStringLiteral("kind"), kind.isEmpty() ? QStringLiteral("Album") : kind},
+        {QStringLiteral("trackCount"), trackCount},
+    };
+}
+
+QVariantMap SpotifyPlaylistSummary::toMap() const
+{
+    return {
+        {QStringLiteral("id"), id},
+        {QStringLiteral("name"), name},
+        {QStringLiteral("owner"), owner},
+        {QStringLiteral("cover"), cover},
+    };
+}
 
 // ---------- Fonctions pures ----------
 
@@ -833,5 +928,271 @@ void SpotifyWeb::searchTracks(const QString &queryText, int limit, std::function
             return;
         }
         runDesktop(false, err);
+    });
+}
+
+SpotifySearchCatalog pathfinderSearchCatalog(const QJsonObject &data)
+{
+    SpotifySearchCatalog out;
+    out.tracks = pathfinderSearchTracks(data);
+    const QJsonObject sv2 = data.value(QLatin1String("searchV2")).toObject();
+
+    for (const QJsonValue &v : sv2.value(QLatin1String("artists")).toObject().value(QLatin1String("items")).toArray()) {
+        const QJsonObject d = v.toObject().value(QLatin1String("data")).toObject();
+        const QString id = spotifyIdFromUri(d.value(QLatin1String("uri")).toString(), QLatin1String("spotify:artist:"));
+        const QString name = d.value(QLatin1String("profile")).toObject().value(QLatin1String("name")).toString().trimmed();
+        if (id.isEmpty() || name.isEmpty())
+            continue;
+        const QJsonArray sources = d.value(QLatin1String("visuals")).toObject()
+                                       .value(QLatin1String("avatarImage")).toObject()
+                                       .value(QLatin1String("sources")).toArray();
+        out.artists.append({id, name, pickImageUrl(sources, 320)});
+    }
+
+    for (const QJsonValue &v : sv2.value(QLatin1String("albumsV2")).toObject().value(QLatin1String("items")).toArray()) {
+        const QJsonObject d = v.toObject().value(QLatin1String("data")).toObject();
+        const QString id = spotifyIdFromUri(d.value(QLatin1String("uri")).toString(), QLatin1String("spotify:album:"));
+        const QString name = d.value(QLatin1String("name")).toString().trimmed();
+        if (id.isEmpty() || name.isEmpty())
+            continue;
+        QString artistId;
+        const QString artist = joinArtistNames(d.value(QLatin1String("artists")).toObject().value(QLatin1String("items")).toArray(), &artistId);
+        const QString cover = pickImageUrl(d.value(QLatin1String("coverArt")).toObject().value(QLatin1String("sources")).toArray(), 300);
+        const int yearNum = d.value(QLatin1String("date")).toObject().value(QLatin1String("year")).toInt();
+        const QString year = yearNum > 0 ? QString::number(yearNum) : QString();
+        out.albums.append({id, name, artist, artistId, cover, year, QStringLiteral("Album"), 0});
+    }
+
+    for (const QJsonValue &v : sv2.value(QLatin1String("playlists")).toObject().value(QLatin1String("items")).toArray()) {
+        const QJsonObject d = v.toObject().value(QLatin1String("data")).toObject();
+        const QString id = spotifyIdFromUri(d.value(QLatin1String("uri")).toString(), QLatin1String("spotify:playlist:"));
+        const QString name = d.value(QLatin1String("name")).toString().trimmed();
+        if (id.isEmpty() || name.isEmpty())
+            continue;
+        const QString owner = d.value(QLatin1String("ownerV2")).toObject()
+                                  .value(QLatin1String("data")).toObject()
+                                  .value(QLatin1String("name")).toString().trimmed();
+        QString cover;
+        const QJsonArray imgItems = d.value(QLatin1String("images")).toObject().value(QLatin1String("items")).toArray();
+        if (!imgItems.isEmpty())
+            cover = pickImageUrl(imgItems.first().toObject().value(QLatin1String("sources")).toArray(), 300);
+        out.playlists.append({id, name, owner, cover});
+    }
+    return out;
+}
+
+SpotifyArtistOverview pathfinderArtistOverview(const QJsonObject &data)
+{
+    SpotifyArtistOverview out;
+    const QJsonObject au = data.value(QLatin1String("artistUnion")).toObject();
+    if (au.isEmpty())
+        return out;
+    out.id = spotifyIdFromUri(au.value(QLatin1String("uri")).toString(), QLatin1String("spotify:artist:"));
+    out.name = au.value(QLatin1String("profile")).toObject().value(QLatin1String("name")).toString().trimmed();
+    out.image = pickImageUrl(au.value(QLatin1String("visuals")).toObject()
+                                 .value(QLatin1String("avatarImage")).toObject()
+                                 .value(QLatin1String("sources")).toArray(),
+                             640);
+    out.monthlyListeners = static_cast<qint64>(
+        au.value(QLatin1String("stats")).toObject().value(QLatin1String("monthlyListeners")).toDouble());
+
+    const QJsonObject disc = au.value(QLatin1String("discography")).toObject();
+    for (const QJsonValue &v : disc.value(QLatin1String("topTracks")).toObject().value(QLatin1String("items")).toArray()) {
+        const QJsonObject tr = v.toObject().value(QLatin1String("track")).toObject();
+        const QString spId = spotifyIdFromUri(tr.value(QLatin1String("uri")).toString(), QLatin1String("spotify:track:"));
+        const QString title = tr.value(QLatin1String("name")).toString().trimmed();
+        if (spId.isEmpty() || title.isEmpty())
+            continue;
+        Track t;
+        t.spotifyId = spId;
+        t.title = title;
+        t.artist = joinArtistNames(tr.value(QLatin1String("artists")).toObject().value(QLatin1String("items")).toArray());
+        if (t.artist.isEmpty())
+            t.artist = out.name;
+        const QJsonObject alb = tr.value(QLatin1String("albumOfTrack")).toObject();
+        t.album = alb.value(QLatin1String("name")).toString().trimmed();
+        t.thumbnail = pickImageUrl(alb.value(QLatin1String("coverArt")).toObject().value(QLatin1String("sources")).toArray(), 300);
+        t.duration = tr.value(QLatin1String("duration")).toObject().value(QLatin1String("totalMilliseconds")).toDouble() / 1000.0;
+        t.state = QStringLiteral("remote");
+        out.topTracks.append(t);
+    }
+
+    auto parseReleaseGroup = [&out](const QJsonArray &items, const QString &defaultKind) {
+        QList<SpotifyAlbumSummary> list;
+        for (const QJsonValue &gv : items) {
+            for (const QJsonValue &rv : gv.toObject().value(QLatin1String("releases")).toObject().value(QLatin1String("items")).toArray()) {
+                const QJsonObject rel = rv.toObject();
+                const QString id = spotifyIdFromUri(rel.value(QLatin1String("uri")).toString(), QLatin1String("spotify:album:"));
+                const QString name = rel.value(QLatin1String("name")).toString().trimmed();
+                if (id.isEmpty() || name.isEmpty())
+                    continue;
+                const QString cover = pickImageUrl(rel.value(QLatin1String("coverArt")).toObject().value(QLatin1String("sources")).toArray(), 300);
+                const int yearNum = rel.value(QLatin1String("date")).toObject().value(QLatin1String("year")).toInt();
+                const QString year = yearNum > 0 ? QString::number(yearNum) : QString();
+                const QString rawType = rel.value(QLatin1String("type")).toString();
+                const QString kind = rawType.isEmpty() ? defaultKind : releaseTypeLabel(rawType);
+                const int trackCount = rel.value(QLatin1String("tracks")).toObject().value(QLatin1String("totalCount")).toInt();
+                list.append({id, name, out.name, out.id, cover, year, kind, trackCount});
+            }
+        }
+        return list;
+    };
+
+    out.albums = parseReleaseGroup(disc.value(QLatin1String("albums")).toObject().value(QLatin1String("items")).toArray(), QStringLiteral("Album"));
+    out.singles = parseReleaseGroup(disc.value(QLatin1String("singles")).toObject().value(QLatin1String("items")).toArray(), QStringLiteral("Single"));
+    return out;
+}
+
+SpotifyAlbumDetail pathfinderAlbumDetail(const QJsonObject &data)
+{
+    SpotifyAlbumDetail out;
+    const QJsonObject au = data.value(QLatin1String("albumUnion")).toObject();
+    if (au.isEmpty())
+        return out;
+    out.id = spotifyIdFromUri(au.value(QLatin1String("uri")).toString(), QLatin1String("spotify:album:"));
+    out.name = au.value(QLatin1String("name")).toString().trimmed();
+    const QJsonObject dateObj = au.value(QLatin1String("date")).toObject();
+    const QString iso = dateObj.value(QLatin1String("isoString")).toString().trimmed();
+    if (iso.size() >= 4)
+        out.year = iso.left(4);
+    else if (dateObj.value(QLatin1String("year")).toInt() > 0)
+        out.year = QString::number(dateObj.value(QLatin1String("year")).toInt());
+    out.kind = releaseTypeLabel(au.value(QLatin1String("type")).toString());
+    out.cover = pickImageUrl(au.value(QLatin1String("coverArt")).toObject().value(QLatin1String("sources")).toArray(), 300);
+    out.artist = joinArtistNames(au.value(QLatin1String("artists")).toObject().value(QLatin1String("items")).toArray(), &out.artistId);
+
+    const QJsonObject tracksObj = au.value(QLatin1String("tracksV2")).isObject()
+                                      ? au.value(QLatin1String("tracksV2")).toObject()
+                                      : au.value(QLatin1String("tracks")).toObject();
+    for (const QJsonValue &v : tracksObj.value(QLatin1String("items")).toArray()) {
+        const QJsonObject tr = v.toObject().value(QLatin1String("track")).toObject();
+        const QString spId = spotifyIdFromUri(tr.value(QLatin1String("uri")).toString(), QLatin1String("spotify:track:"));
+        const QString title = tr.value(QLatin1String("name")).toString().trimmed();
+        if (spId.isEmpty() || title.isEmpty())
+            continue;
+        Track t;
+        t.spotifyId = spId;
+        t.title = title;
+        t.artist = joinArtistNames(tr.value(QLatin1String("artists")).toObject().value(QLatin1String("items")).toArray());
+        if (t.artist.isEmpty())
+            t.artist = out.artist;
+        t.album = out.name;
+        t.thumbnail = out.cover;
+        t.duration = tr.value(QLatin1String("duration")).toObject().value(QLatin1String("totalMilliseconds")).toDouble() / 1000.0;
+        t.state = QStringLiteral("remote");
+        out.tracks.append(t);
+    }
+    return out;
+}
+
+void SpotifyWeb::searchCatalog(const QString &queryText, int limit,
+                               std::function<void(SpotifySearchCatalog, QString)> cb)
+{
+    const QString qText = queryText.trimmed();
+    if (qText.isEmpty()) {
+        cb({}, {});
+        return;
+    }
+    const int cappedLimit = qBound(1, limit, 50);
+    const QJsonObject vars{
+        {"searchTerm", qText},
+        {"offset", 0},
+        {"limit", cappedLimit},
+        {"numberOfTopResults", 5},
+        {"includeAudiobooks", false},
+        {"includeArtistHasConcertsField", false},
+        {"includePreReleases", false},
+        {"includeLocalConcertsField", false},
+        {"includeAuthors", false},
+    };
+    const bool preferUser = isConnected();
+    auto handle = [this, qText, cappedLimit, cb](QJsonObject data, QString err) {
+        if (!err.isEmpty()) {
+            cb({}, err);
+            return;
+        }
+        SpotifySearchCatalog cat = pathfinderSearchCatalog(data);
+        if (cat.tracks.isEmpty()) {
+            searchTracks(qText, cappedLimit, [cat, cb](QList<Track> tracks, QString) mutable {
+                cat.tracks = tracks;
+                cb(cat, {});
+            });
+            return;
+        }
+        cb(cat, {});
+    };
+    query(QStringLiteral("searchDesktop"), vars, preferUser, [this, vars, preferUser, cb, handle](QJsonObject data, QString err) {
+        if (err.isEmpty() || !preferUser) {
+            handle(data, err);
+            return;
+        }
+        query(QStringLiteral("searchDesktop"), vars, false, handle);
+    });
+}
+
+void SpotifyWeb::artistOverview(const QString &artistId, std::function<void(SpotifyArtistOverview, QString)> cb)
+{
+    const QString id = artistId.trimmed();
+    if (id.isEmpty()) {
+        cb({}, QStringLiteral("identifiant d'artiste manquant"));
+        return;
+    }
+    const QJsonObject vars{
+        {"uri", QStringLiteral("spotify:artist:") + id},
+        {"locale", QStringLiteral("fr")},
+        {"includePrerelease", false},
+    };
+    const bool preferUser = isConnected();
+    auto handle = [cb](QJsonObject data, QString err) {
+        if (!err.isEmpty()) {
+            cb({}, err);
+            return;
+        }
+        const SpotifyArtistOverview ov = pathfinderArtistOverview(data);
+        if (ov.name.isEmpty())
+            cb({}, QStringLiteral("artiste introuvable sur Spotify"));
+        else
+            cb(ov, {});
+    };
+    query(QStringLiteral("queryArtistOverview"), vars, preferUser, [this, vars, preferUser, handle](QJsonObject data, QString err) {
+        if (err.isEmpty() || !preferUser) {
+            handle(data, err);
+            return;
+        }
+        query(QStringLiteral("queryArtistOverview"), vars, false, handle);
+    });
+}
+
+void SpotifyWeb::albumDetail(const QString &albumId, std::function<void(SpotifyAlbumDetail, QString)> cb)
+{
+    const QString id = albumId.trimmed();
+    if (id.isEmpty()) {
+        cb({}, QStringLiteral("identifiant d'album manquant"));
+        return;
+    }
+    const QJsonObject vars{
+        {"uri", QStringLiteral("spotify:album:") + id},
+        {"locale", QStringLiteral("fr")},
+        {"offset", 0},
+        {"limit", 100},
+    };
+    const bool preferUser = isConnected();
+    auto handle = [cb](QJsonObject data, QString err) {
+        if (!err.isEmpty()) {
+            cb({}, err);
+            return;
+        }
+        const SpotifyAlbumDetail det = pathfinderAlbumDetail(data);
+        if (det.name.isEmpty())
+            cb({}, QStringLiteral("album introuvable sur Spotify"));
+        else
+            cb(det, {});
+    };
+    query(QStringLiteral("getAlbum"), vars, preferUser, [this, vars, preferUser, handle](QJsonObject data, QString err) {
+        if (err.isEmpty() || !preferUser) {
+            handle(data, err);
+            return;
+        }
+        query(QStringLiteral("getAlbum"), vars, false, handle);
     });
 }

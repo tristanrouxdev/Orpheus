@@ -115,7 +115,7 @@ MobileBottomSheet {
             }
 
             Text {
-                visible: root.subheading !== ""
+                visible: root.subheading !== "" && !(root.item.artist && !root.isArtist)
                 text: root.subheading
                 color: MobileTheme.textSecondary
                 font.pixelSize: 13
@@ -123,6 +123,38 @@ MobileBottomSheet {
                 maximumLineCount: 2
                 elide: Text.ElideRight
                 Layout.fillWidth: true
+            }
+
+            RowLayout {
+                visible: !!(root.item.artist && !root.isArtist)
+                Layout.fillWidth: true
+                spacing: 4
+                AbstractButton {
+                    padding: 0
+                    focusPolicy: Qt.NoFocus
+                    onClicked: {
+                        const aid = root.item.artistId || ""
+                        const aname = root.item.artist || ""
+                        root.close()
+                        backend.openArtist(aid, aname, "")
+                    }
+                    background: Item {}
+                    contentItem: Text {
+                        text: root.item.artist || ""
+                        color: MobileTheme.accent
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
+                    }
+                }
+                Text {
+                    visible: !!(root.item.year || root.item.kind)
+                    text: [root.item.kind || "", root.item.year || ""].filter(x => x !== "").map(x => "· " + x).join(" ")
+                    color: MobileTheme.textSecondary
+                    font.pixelSize: 13
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
             }
         }
 
@@ -185,12 +217,12 @@ MobileBottomSheet {
 
         AbstractButton {
             Layout.preferredHeight: 40
-            implicitWidth: saveRow.implicitWidth + 24
+            implicitWidth: saveRow.implicitWidth + 22
             padding: 0
             enabled: !backend.collectionLoading && backend.collectionTracks.count > 0
             opacity: enabled ? 1.0 : 0.45
             focusPolicy: Qt.NoFocus
-            onClicked: { backend.saveCollectionAsPlaylist(); root.close() }
+            onClicked: { backend.saveCollectionAsPlaylist(false); root.close() }
             background: Rectangle { radius: 20; color: parent.down ? MobileTheme.surfacePressed : MobileTheme.pill }
             contentItem: Item {
                 RowLayout {
@@ -199,6 +231,26 @@ MobileBottomSheet {
                     spacing: 6
                     Icon { iconName: "plus"; size: 15; color: MobileTheme.text }
                     Text { text: "Enregistrer"; color: MobileTheme.text; font.pixelSize: 13; font.weight: Font.Medium }
+                }
+            }
+        }
+
+        AbstractButton {
+            Layout.preferredHeight: 40
+            implicitWidth: dlRow.implicitWidth + 22
+            padding: 0
+            enabled: !backend.collectionLoading && backend.collectionTracks.count > 0
+            opacity: enabled ? 1.0 : 0.45
+            focusPolicy: Qt.NoFocus
+            onClicked: { backend.saveCollectionAsPlaylist(true); root.close() }
+            background: Rectangle { radius: 20; color: parent.down ? MobileTheme.surfacePressed : MobileTheme.pill }
+            contentItem: Item {
+                RowLayout {
+                    id: dlRow
+                    anchors.centerIn: parent
+                    spacing: 6
+                    Icon { iconName: "download-circle"; size: 15; color: MobileTheme.accent }
+                    Text { text: "Télécharger"; color: MobileTheme.text; font.pixelSize: 13; font.weight: Font.Medium }
                 }
             }
         }

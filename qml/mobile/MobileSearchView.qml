@@ -16,6 +16,9 @@ Item {
     readonly property bool isIdle: !backend.searching
                                    && backend.searchResults.count === 0
                                    && backend.localResults.count === 0
+                                   && backend.searchArtists.length === 0
+                                   && backend.searchAlbums.length === 0
+                                   && backend.searchPlaylists.length === 0
                                    && backend.searchError === ""
 
     readonly property var categoryTiles: {
@@ -411,6 +414,240 @@ Item {
                     Layout.leftMargin: 16
                     Layout.rightMargin: 16
                     Layout.topMargin: 16
+                }
+
+                // Artistes
+                ColumnLayout {
+                    visible: !backend.searching && backend.searchArtists.length > 0
+                    Layout.fillWidth: true
+                    Layout.topMargin: 8
+                    spacing: 8
+
+                    Text {
+                        text: "Artistes"
+                        color: MobileTheme.text
+                        font.pixelSize: 17
+                        font.weight: Font.Bold
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 16
+                    }
+
+                    ListView {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 118
+                        orientation: ListView.Horizontal
+                        spacing: 12
+                        clip: true
+                        leftMargin: 16
+                        rightMargin: 16
+                        boundsBehavior: Flickable.StopAtBounds
+                        model: backend.searchArtists
+
+                        delegate: AbstractButton {
+                            required property var modelData
+                            width: 88
+                            height: 116
+                            padding: 0
+                            focusPolicy: Qt.NoFocus
+                            onClicked: backend.openArtist(modelData.id, modelData.name, modelData.image)
+                            background: Rectangle {
+                                radius: 8
+                                color: parent.down ? "#22FFFFFF" : "transparent"
+                            }
+                            contentItem: ColumnLayout {
+                                spacing: 6
+                                Item {
+                                    Layout.preferredWidth: 78
+                                    Layout.preferredHeight: 78
+                                    Layout.alignment: Qt.AlignHCenter
+                                    clip: true
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        color: MobileTheme.surface
+                                        Icon {
+                                            anchors.centerIn: parent
+                                            iconName: "users"
+                                            size: 26
+                                            color: MobileTheme.textSecondary
+                                            visible: sArtImg.status !== Image.Ready
+                                        }
+                                        Image {
+                                            id: sArtImg
+                                            anchors.fill: parent
+                                            source: modelData.image || ""
+                                            sourceSize: Qt.size(160, 160)
+                                            fillMode: Image.PreserveAspectCrop
+                                            asynchronous: true
+                                            cache: true
+                                        }
+                                    }
+                                    Rectangle {
+                                        anchors.centerIn: parent
+                                        width: parent.width + 78
+                                        height: parent.height + 78
+                                        radius: width / 2
+                                        color: "transparent"
+                                        border.width: 39
+                                        border.color: MobileTheme.bg
+                                    }
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        radius: width / 2
+                                        color: "transparent"
+                                        border.width: 1
+                                        border.color: "#1FFFFFFF"
+                                    }
+                                }
+                                Text {
+                                    text: modelData.name || ""
+                                    color: MobileTheme.text
+                                    font.pixelSize: 12
+                                    font.weight: Font.Medium
+                                    horizontalAlignment: Text.AlignHCenter
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Albums
+                ColumnLayout {
+                    visible: !backend.searching && backend.searchAlbums.length > 0
+                    Layout.fillWidth: true
+                    Layout.topMargin: 12
+                    spacing: 8
+
+                    Text {
+                        text: "Albums"
+                        color: MobileTheme.text
+                        font.pixelSize: 17
+                        font.weight: Font.Bold
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 16
+                    }
+
+                    ListView {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 166
+                        orientation: ListView.Horizontal
+                        spacing: 12
+                        clip: true
+                        leftMargin: 16
+                        rightMargin: 16
+                        boundsBehavior: Flickable.StopAtBounds
+                        model: backend.searchAlbums
+
+                        delegate: AbstractButton {
+                            required property var modelData
+                            width: 118
+                            height: 164
+                            padding: 0
+                            focusPolicy: Qt.NoFocus
+                            onClicked: backend.openSpotifyAlbum(
+                                modelData.id, modelData.name, modelData.artist,
+                                modelData.cover, modelData.year, modelData.kind)
+                            background: Rectangle {
+                                radius: 8
+                                color: parent.down ? "#22FFFFFF" : "transparent"
+                            }
+                            contentItem: ColumnLayout {
+                                spacing: 5
+                                MobileCoverArt {
+                                    size: 114
+                                    radius: 6
+                                    cover: modelData.cover || ""
+                                    Layout.alignment: Qt.AlignHCenter
+                                }
+                                Text {
+                                    text: modelData.name || ""
+                                    color: MobileTheme.text
+                                    font.pixelSize: 13
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    text: [modelData.artist || "", modelData.year || ""].filter(x => x !== "").join(" • ")
+                                    color: MobileTheme.textSecondary
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Playlists Spotify
+                ColumnLayout {
+                    visible: !backend.searching && backend.searchSource === "spotify" && backend.searchPlaylists.length > 0
+                    Layout.fillWidth: true
+                    Layout.topMargin: 12
+                    spacing: 8
+
+                    Text {
+                        text: "Playlists Spotify"
+                        color: MobileTheme.text
+                        font.pixelSize: 17
+                        font.weight: Font.Bold
+                        Layout.fillWidth: true
+                        Layout.leftMargin: 16
+                        Layout.rightMargin: 16
+                    }
+
+                    ListView {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 166
+                        orientation: ListView.Horizontal
+                        spacing: 12
+                        clip: true
+                        leftMargin: 16
+                        rightMargin: 16
+                        boundsBehavior: Flickable.StopAtBounds
+                        model: backend.searchPlaylists
+
+                        delegate: AbstractButton {
+                            required property var modelData
+                            width: 118
+                            height: 164
+                            padding: 0
+                            focusPolicy: Qt.NoFocus
+                            onClicked: backend.openSpotifyPlaylist(
+                                modelData.id, modelData.name, modelData.owner, modelData.cover)
+                            background: Rectangle {
+                                radius: 8
+                                color: parent.down ? "#22FFFFFF" : "transparent"
+                            }
+                            contentItem: ColumnLayout {
+                                spacing: 5
+                                MobileCoverArt {
+                                    size: 114
+                                    radius: 6
+                                    cover: modelData.cover || ""
+                                    Layout.alignment: Qt.AlignHCenter
+                                }
+                                Text {
+                                    text: modelData.name || ""
+                                    color: MobileTheme.text
+                                    font.pixelSize: 13
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    text: modelData.owner || "Spotify"
+                                    color: MobileTheme.textSecondary
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                    Layout.fillWidth: true
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Résultats locaux

@@ -153,6 +153,16 @@ MobileBottomSheet {
             onClicked: root.playlistPicker = true
         }
         ActionRow {
+            visible: (root.trackInfo.artist || "") !== ""
+            iconName: "users"
+            label: "Aller à l'artiste"
+            onClicked: {
+                const a = root.trackInfo.artist || ""
+                root.close()
+                backend.openArtist("", a, "")
+            }
+        }
+        ActionRow {
             visible: !root.isDeviceLocal
             iconName: root.trackState === "ready" ? "trash" : "download-circle"
             label: root.trackState === "ready" ? "Supprimer le fichier local" : "Télécharger en local"

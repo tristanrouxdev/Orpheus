@@ -1795,6 +1795,77 @@ private slots:
         QCOMPARE(s.contentLength, qint64(3492632));
         QVERIFY(s.error.isEmpty());
     }
+
+    void spotifyCatalogArtistAndAlbumParsing()
+    {
+        const QJsonObject searchData = json(
+            "{'searchV2':{"
+            "'tracksV2':{'items':[{'item':{'data':{'__typename':'Track','uri':'spotify:track:tr1','name':'Macarena',"
+            "'duration':{'totalMilliseconds':206840},'artists':{'items':[{'profile':{'name':'Damso'}}]},"
+            "'albumOfTrack':{'name':'Ipséité','coverArt':{'sources':[{'url':'https://i.scdn.co/t300','width':300}]}}}}}]},"
+            "'artists':{'items':[{'data':{'uri':'spotify:artist:2UwqpfQtNuhBwviIC0f2ie','profile':{'name':'Damso'},"
+            "'visuals':{'avatarImage':{'sources':[{'url':'https://i.scdn.co/a640','width':640},{'url':'https://i.scdn.co/a320','width':320}]}}}}]},"
+            "'albumsV2':{'items':[{'data':{'uri':'spotify:album:4XepktwGE97ocSNsBFLpH5','name':'BĒYĀH',"
+            "'artists':{'items':[{'profile':{'name':'Damso'},'uri':'spotify:artist:2UwqpfQtNuhBwviIC0f2ie'}]},"
+            "'coverArt':{'sources':[{'url':'https://i.scdn.co/al300','width':300}]},'date':{'year':2025}}}]},"
+            "'playlists':{'items':[{'data':{'uri':'spotify:playlist:pl1','name':'Best of Damso',"
+            "'ownerV2':{'data':{'name':'Spotify'}},'images':{'items':[{'sources':[{'url':'https://i.scdn.co/p300','width':300}]}]}}}]}"
+            "}}");
+        const SpotifySearchCatalog cat = pathfinderSearchCatalog(searchData);
+        QCOMPARE(cat.tracks.size(), 1);
+        QCOMPARE(cat.artists.size(), 1);
+        QCOMPARE(cat.artists[0].id, QStringLiteral("2UwqpfQtNuhBwviIC0f2ie"));
+        QCOMPARE(cat.artists[0].name, QStringLiteral("Damso"));
+        QCOMPARE(cat.artists[0].image, QStringLiteral("https://i.scdn.co/a320"));
+        QCOMPARE(cat.albums.size(), 1);
+        QCOMPARE(cat.albums[0].id, QStringLiteral("4XepktwGE97ocSNsBFLpH5"));
+        QCOMPARE(cat.albums[0].artistId, QStringLiteral("2UwqpfQtNuhBwviIC0f2ie"));
+        QCOMPARE(cat.albums[0].year, QStringLiteral("2025"));
+        QCOMPARE(cat.playlists.size(), 1);
+        QCOMPARE(cat.playlists[0].owner, QStringLiteral("Spotify"));
+
+        const QJsonObject artistData = json(
+            "{'artistUnion':{'uri':'spotify:artist:2UwqpfQtNuhBwviIC0f2ie','profile':{'name':'Damso'},"
+            "'visuals':{'avatarImage':{'sources':[{'url':'https://i.scdn.co/ov640','width':640}]}},"
+            "'stats':{'monthlyListeners':6232012},"
+            "'discography':{"
+            "'topTracks':{'items':[{'track':{'uri':'spotify:track:top1','name':'Impardonnable',"
+            "'duration':{'totalMilliseconds':190373},'artists':{'items':[{'profile':{'name':'Damso'}}]},"
+            "'albumOfTrack':{'name':'BĒYĀH','coverArt':{'sources':[{'url':'https://i.scdn.co/ovt300','width':300}]}}}}]},"
+            "'albums':{'items':[{'releases':{'items':[{'uri':'spotify:album:alb1','name':'BĒYĀH',"
+            "'date':{'year':2025},'type':'ALBUM','tracks':{'totalCount':18},"
+            "'coverArt':{'sources':[{'url':'https://i.scdn.co/ova300','width':300}]}}]}}]},"
+            "'singles':{'items':[{'releases':{'items':[{'uri':'spotify:album:sg1','name':'Single Test',"
+            "'date':{'year':2024},'type':'SINGLE','tracks':{'totalCount':1},"
+            "'coverArt':{'sources':[{'url':'https://i.scdn.co/ovs300','width':300}]}}]}}]}"
+            "}}}");
+        const SpotifyArtistOverview ov = pathfinderArtistOverview(artistData);
+        QCOMPARE(ov.name, QStringLiteral("Damso"));
+        QCOMPARE(ov.monthlyListeners, qint64(6232012));
+        QCOMPARE(ov.topTracks.size(), 1);
+        QCOMPARE(ov.topTracks[0].spotifyId, QStringLiteral("top1"));
+        QCOMPARE(ov.topTracks[0].title, QStringLiteral("Impardonnable"));
+        QCOMPARE(ov.albums.size(), 1);
+        QCOMPARE(ov.albums[0].trackCount, 18);
+        QCOMPARE(ov.singles.size(), 1);
+        QCOMPARE(ov.singles[0].kind, QStringLiteral("Single"));
+
+        const QJsonObject albumData = json(
+            "{'albumUnion':{'uri':'spotify:album:4XepktwGE97ocSNsBFLpH5','name':'BĒYĀH','type':'ALBUM',"
+            "'date':{'isoString':'2025-10-01T00:00:00Z'},"
+            "'artists':{'items':[{'uri':'spotify:artist:2UwqpfQtNuhBwviIC0f2ie','profile':{'name':'Damso'}}]},"
+            "'coverArt':{'sources':[{'url':'https://i.scdn.co/det300','width':300}]},"
+            "'tracksV2':{'items':[{'track':{'uri':'spotify:track:at1','name':'Impardonnable',"
+            "'duration':{'totalMilliseconds':190373},'artists':{'items':[{'profile':{'name':'Damso'}}]}}}]}"
+            "}}");
+        const SpotifyAlbumDetail det = pathfinderAlbumDetail(albumData);
+        QCOMPARE(det.id, QStringLiteral("4XepktwGE97ocSNsBFLpH5"));
+        QCOMPARE(det.artistId, QStringLiteral("2UwqpfQtNuhBwviIC0f2ie"));
+        QCOMPARE(det.year, QStringLiteral("2025"));
+        QCOMPARE(det.tracks.size(), 1);
+        QCOMPARE(det.tracks[0].album, QStringLiteral("BĒYĀH"));
+        QCOMPARE(det.tracks[0].thumbnail, QStringLiteral("https://i.scdn.co/det300"));
+    }
 };
 
 QTEST_GUILESS_MAIN(CoreTest)

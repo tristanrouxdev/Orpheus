@@ -48,6 +48,16 @@ class Backend : public QObject {
     Q_PROPERTY(bool searching READ searching NOTIFY searchChanged)
     Q_PROPERTY(QString searchError READ searchError NOTIFY searchChanged)
     Q_PROPERTY(QString searchSource READ searchSource NOTIFY searchChanged)
+    Q_PROPERTY(QVariantList searchArtists READ searchArtists NOTIFY searchChanged)
+    Q_PROPERTY(QVariantList searchAlbums READ searchAlbums NOTIFY searchChanged)
+    Q_PROPERTY(QVariantList searchPlaylists READ searchPlaylists NOTIFY searchChanged)
+    // Page artiste
+    Q_PROPERTY(QVariantMap currentArtist READ currentArtist NOTIFY artistChanged)
+    Q_PROPERTY(bool artistLoading READ artistLoading NOTIFY artistChanged)
+    Q_PROPERTY(QString artistError READ artistError NOTIFY artistChanged)
+    Q_PROPERTY(TrackModel *artistTopTracks READ artistTopTracks CONSTANT)
+    Q_PROPERTY(QVariantList artistAlbums READ artistAlbums NOTIFY artistChanged)
+    Q_PROPERTY(QVariantList artistSingles READ artistSingles NOTIFY artistChanged)
     // Lecteur
     Q_PROPERTY(bool hasTrack READ hasTrack NOTIFY trackChanged)
     Q_PROPERTY(qint64 currentTrackId READ currentTrackId NOTIFY trackChanged)
@@ -152,6 +162,15 @@ public:
     bool searching() const { return m_searching; }
     QString searchError() const { return m_searchError; }
     QString searchSource() const { return m_searchSource; }
+    QVariantList searchArtists() const { return m_searchArtists; }
+    QVariantList searchAlbums() const { return m_searchAlbums; }
+    QVariantList searchPlaylists() const { return m_searchPlaylists; }
+    QVariantMap currentArtist() const { return m_currentArtist; }
+    bool artistLoading() const { return m_artistLoading; }
+    QString artistError() const { return m_artistError; }
+    TrackModel *artistTopTracks() { return &m_artistTopTracks; }
+    QVariantList artistAlbums() const { return m_artistAlbums; }
+    QVariantList artistSingles() const { return m_artistSingles; }
 
     bool hasTrack() const { return m_player->current().has_value(); }
     qint64 currentTrackId() const { return m_player->current() ? m_player->current()->id : 0; }
@@ -305,10 +324,16 @@ public:
 
     // Accueil découverte, DJ Orpheus & collections (mix, radios, albums, artistes)
     Q_INVOKABLE void openDiscoverCollection(const QString &kind, const QVariantMap &item);
+    Q_INVOKABLE void openArtist(const QString &artistId, const QString &name = {}, const QString &image = {});
+    Q_INVOKABLE void playArtistTop(bool shuffle = false, int startRow = 0);
+    Q_INVOKABLE void openSpotifyAlbum(const QString &albumId, const QString &title = {}, const QString &artist = {},
+                                      const QString &cover = {}, const QString &year = {}, const QString &kind = {});
+    Q_INVOKABLE void openSpotifyPlaylist(const QString &playlistId, const QString &title = {},
+                                         const QString &owner = {}, const QString &cover = {});
     Q_INVOKABLE void playCollection(bool shuffle = false, int startRow = 0);
     Q_INVOKABLE void playLatestRelease();
     Q_INVOKABLE void startDj(int vibeIndex = -1);
-    Q_INVOKABLE void saveCollectionAsPlaylist();
+    Q_INVOKABLE void saveCollectionAsPlaylist(bool download = false);
     Q_INVOKABLE void handleDeepLink(const QString &uri);
 
     // Statistiques : days = 7, 30, 365… ou 0 pour tout l'historique.
@@ -341,6 +366,9 @@ signals:
     void lyricsChanged();
     void statsChanged();
     void collectionChanged();
+    void collectionOpened();
+    void artistChanged();
+    void artistPageOpened();
     void collabPlaylistOpened(qint64 playlistId);
     void stylesCatalogChanged();
     void stylesStatusChanged();
@@ -391,10 +419,16 @@ private:
     CollabService *m_collab = nullptr;
     JamController *m_jam = nullptr;
     UpdateChecker *m_updates = nullptr;
-    TrackModel m_search, m_local, m_playlistTracks, m_queue, m_recentTracks, m_statsTracks, m_collectionTracks;
+    TrackModel m_search, m_local, m_playlistTracks, m_queue, m_recentTracks, m_statsTracks, m_collectionTracks, m_artistTopTracks;
     QVariantMap m_currentCollection;
     bool m_collectionLoading = false;
     quint64 m_collectionSeq = 0;
+    QVariantList m_searchArtists, m_searchAlbums, m_searchPlaylists;
+    QVariantMap m_currentArtist;
+    QVariantList m_artistAlbums, m_artistSingles;
+    bool m_artistLoading = false;
+    QString m_artistError;
+    quint64 m_artistSeq = 0;
     QColor m_coverAccentColor{QStringLiteral("#28303A")};
     QVariantList m_playlists, m_jobs, m_remoteYoutube, m_remoteSpotify;
     QVariantMap m_currentPlaylist;

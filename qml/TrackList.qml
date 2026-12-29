@@ -275,6 +275,12 @@ ListView {
             onTriggered: backend.trackAction(list.listName, list.menuRow, "next") }
         MenuItem { text: backend.jam.active ? "Ajouter au Jam" : "Ajouter à la file"; visible: !menu.inQueue; height: visible ? implicitHeight : 0
             onTriggered: backend.trackAction(list.listName, list.menuRow, "enqueue") }
+        MenuItem {
+            text: "Aller à l'artiste"
+            visible: list.menuArtist !== ""
+            height: visible ? implicitHeight : 0
+            onTriggered: backend.openArtist("", list.menuArtist, "")
+        }
         Menu {
             id: playlistMenu
             title: "Ajouter à une playlist"

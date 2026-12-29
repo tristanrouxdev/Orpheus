@@ -255,6 +255,7 @@ qt_add_qml_module(orpheus
         qml/StatsView.qml
         qml/JamView.qml
         qml/UpdatesView.qml
+        qml/ArtistView.qml
         qml/mobile/MobileTheme.qml
         qml/mobile/MobileCoverArt.qml
         qml/mobile/MobileTrackRow.qml
@@ -269,6 +270,7 @@ qt_add_qml_module(orpheus
         qml/mobile/MobileSearchView.qml
         qml/mobile/MobileLibraryView.qml
         qml/mobile/MobilePlaylistView.qml
+        qml/mobile/MobileArtistView.qml
         qml/mobile/MobileMiniPlayer.qml
         qml/mobile/MobileNowPlayingSheet.qml
         qml/mobile/MobileSubViewWrapper.qml

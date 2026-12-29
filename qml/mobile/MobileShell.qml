@@ -192,9 +192,16 @@ Item {
         onOpenCollabManage: (pl) => collabSheet.openManage(pl)
     }
 
+    MobileArtistView {
+        anchors.fill: parent
+        visible: root.subView === "artist"
+        onBack: root.subView = ""
+        onOpenTrackMenu: (list, row, info) => trackSheet.openFor(list, row, info, false)
+    }
+
     MobileSubViewWrapper {
         anchors.fill: parent
-        visible: root.subView !== "" && root.subView !== "playlist"
+        visible: root.subView !== "" && root.subView !== "playlist" && root.subView !== "artist"
         title: root.subViewTitles[root.subView] || ""
         onBack: root.subView = ""
 
@@ -528,6 +535,21 @@ Item {
         function onCollabPlaylistOpened(id) {
             if (id > 0)
                 root.navigate("playlist", id)
+        }
+        function onArtistPageOpened() {
+            createSheet.close()
+            profileSheet.close()
+            nowPlayingSheet.close()
+            collectionSheet.close()
+            trackSheet.close()
+            root.subView = "artist"
+        }
+        function onCollectionOpened() {
+            createSheet.close()
+            profileSheet.close()
+            nowPlayingSheet.close()
+            trackSheet.close()
+            collectionSheet.show()
         }
     }
 

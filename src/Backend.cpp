@@ -25,7 +25,7 @@
 
 Backend::Backend(const Paths &paths, QObject *parent)
     : QObject(parent), m_paths(paths), m_search(&m_paths), m_local(&m_paths), m_playlistTracks(&m_paths), m_queue(&m_paths),
-      m_recentTracks(&m_paths), m_statsTracks(&m_paths), m_collectionTracks(&m_paths)
+      m_recentTracks(&m_paths), m_statsTracks(&m_paths), m_collectionTracks(&m_paths), m_artistTopTracks(&m_paths)
 {
 }
 
@@ -151,7 +151,7 @@ bool Backend::init(QString *error)
             m_genres->enqueueTrack(id, false);
         }
         if (const auto t = m_db.track(id)) {
-            for (TrackModel *m : {&m_search, &m_local, &m_playlistTracks, &m_recentTracks, m_jam->queue()})
+            for (TrackModel *m : {&m_search, &m_local, &m_playlistTracks, &m_recentTracks, &m_collectionTracks, &m_artistTopTracks, m_jam->queue()})
                 m->updateTrack(*t);
         }
         if (ok && id == currentTrackId()) {
@@ -164,7 +164,7 @@ bool Backend::init(QString *error)
     connect(m_genres, &GenreService::trackStylesChanged, this, [this](qint64 id) {
         if (const auto t = m_db.track(id)) {
             for (TrackModel *m : {&m_search, &m_local, &m_playlistTracks, &m_queue, &m_recentTracks, &m_statsTracks,
-                                  &m_collectionTracks, m_homeFeed->recentsModel(), m_homeFeed->dailyRecsModel(),
+                                  &m_collectionTracks, &m_artistTopTracks, m_homeFeed->recentsModel(), m_homeFeed->dailyRecsModel(),
                                   m_homeFeed->favoritesModel(), m_homeFeed->hitsModel(), m_jam->queue()})
                 m->updateTrack(*t);
         }
@@ -526,6 +526,8 @@ TrackModel *Backend::model(const QString &list)
         return m_homeFeed->hitsModel();
     if (list == "collection")
         return &m_collectionTracks;
+    if (list == "artistTop")
+        return &m_artistTopTracks;
     if (list == "jam")
         return m_jam->queue();
     return nullptr;
@@ -541,14 +543,14 @@ void Backend::search(const QString &text, const QString &source)
     m_searchSource = source;
     m_searching = true;
     m_searchError.clear();
+    m_searchArtists.clear();
+    m_searchAlbums.clear();
+    m_searchPlaylists.clear();
     const quint64 seq = ++m_searchSeq;
     m_local.setTracks(m_db.searchLocal(q, 6));
     emit searchChanged();
 
-    auto finish = [this, seq](QList<Track> tracks, QString err) {
-        if (seq != m_searchSeq)
-            return;  // une recherche plus récente a été lancée
-        // Signale ce qui est déjà connu localement.
+    auto hydrateTracks = [this](QList<Track> &tracks) {
         for (Track &t : tracks) {
             const auto known = t.ytId.isEmpty() ? m_db.findLocalMatch(t.spotifyId, t.artist, t.title) : m_db.trackByYt(t.ytId);
             if (known) {
@@ -561,6 +563,29 @@ void Backend::search(const QString &text, const QString &source)
                 t.bitrate = known->bitrate;
             }
         }
+    };
+
+    auto applyCatalogMeta = [this, seq](const SpotifySearchCatalog &cat, bool includePlaylists) {
+        if (seq != m_searchSeq)
+            return;
+        m_searchArtists.clear();
+        for (int i = 0; i < cat.artists.size() && i < 10; ++i)
+            m_searchArtists.append(cat.artists[i].toMap());
+        m_searchAlbums.clear();
+        for (int i = 0; i < cat.albums.size() && i < 10; ++i)
+            m_searchAlbums.append(cat.albums[i].toMap());
+        if (includePlaylists) {
+            m_searchPlaylists.clear();
+            for (int i = 0; i < cat.playlists.size() && i < 10; ++i)
+                m_searchPlaylists.append(cat.playlists[i].toMap());
+        }
+        emit searchChanged();
+    };
+
+    auto finish = [this, seq, hydrateTracks](QList<Track> tracks, QString err) {
+        if (seq != m_searchSeq)
+            return;  // une recherche plus récente a été lancée
+        hydrateTracks(tracks);
         m_search.setTracks(tracks);
         m_searching = false;
         m_searchError = err;
@@ -575,12 +600,26 @@ void Backend::search(const QString &text, const QString &source)
         return;
     }
     if (source == "spotify") {
-        if (m_spotify->isConnected())
+        if (m_spotify->isConnected()) {
             m_spotify->search(q, finish);
-        else
-            m_spotifyWeb->searchTracks(q, 20, finish);
+            m_spotifyWeb->searchCatalog(q, 10, [applyCatalogMeta](SpotifySearchCatalog cat, QString err) {
+                if (err.isEmpty())
+                    applyCatalogMeta(cat, true);
+            });
+        } else {
+            m_spotifyWeb->searchCatalog(q, 20, [applyCatalogMeta, finish](SpotifySearchCatalog cat, QString err) {
+                if (err.isEmpty())
+                    applyCatalogMeta(cat, true);
+                finish(cat.tracks, err);
+            });
+        }
     } else {
         m_yt->search(q, 20, finish);
+        // Enrichit aussi la recherche YouTube avec les fiches Artistes & Albums Spotify.
+        m_spotifyWeb->searchCatalog(q, 8, [applyCatalogMeta](SpotifySearchCatalog cat, QString err) {
+            if (err.isEmpty())
+                applyCatalogMeta(cat, false);
+        });
     }
 }
 
@@ -612,6 +651,10 @@ void Backend::play(const QString &list, int row)
     }
     if (list == "collection") {
         playCollection(false, row);
+        return;
+    }
+    if (list == "artistTop") {
+        playArtistTop(false, row);
         return;
     }
     if (list == "playlist") {
@@ -1864,6 +1907,203 @@ void Backend::finishLocalScan(const QList<LocalScanner::ScannedTrack> &tracks, b
 
 // ---------- Accueil découverte, DJ Orpheus & collections ----------
 
+void Backend::openArtist(const QString &artistId, const QString &name, const QString &image)
+{
+    const quint64 seq = ++m_artistSeq;
+    QString id = artistId.trimmed();
+    QString cleanName = name.trimmed();
+    // Extrait l'artiste principal depuis une chaîne « Artiste 1, Artiste 2 feat. Artiste 3 ».
+    auto primaryArtistName = [](const QString &raw) {
+        QString s = raw.trimmed();
+        for (const QString &sep : {QStringLiteral(" feat."), QStringLiteral(" ft."), QStringLiteral(" featuring "),
+                                   QStringLiteral(" × "), QStringLiteral(" x "), QStringLiteral(","), QStringLiteral(" & ")}) {
+            const qsizetype pos = s.indexOf(sep, 0, Qt::CaseInsensitive);
+            if (pos > 0)
+                s = s.left(pos).trimmed();
+        }
+        return s;
+    };
+    if (id.isEmpty())
+        cleanName = primaryArtistName(cleanName);
+    if (id.isEmpty() && cleanName.isEmpty())
+        return;
+
+    m_currentArtist = {
+        {QStringLiteral("id"), id},
+        {QStringLiteral("name"), cleanName},
+        {QStringLiteral("image"), image},
+        {QStringLiteral("monthlyListeners"), 0},
+    };
+    m_artistTopTracks.setTracks({});
+    m_artistAlbums.clear();
+    m_artistSingles.clear();
+    m_artistLoading = true;
+    m_artistError.clear();
+    emit artistChanged();
+    emit artistPageOpened();
+
+    auto loadById = [this, seq](const QString &resolvedId) {
+        m_spotifyWeb->artistOverview(resolvedId, [this, seq](SpotifyArtistOverview ov, QString err) {
+            if (seq != m_artistSeq)
+                return;
+            m_artistLoading = false;
+            if (!err.isEmpty()) {
+                m_artistError = err;
+                emit artistChanged();
+                return;
+            }
+            m_currentArtist = {
+                {QStringLiteral("id"), ov.id},
+                {QStringLiteral("name"), ov.name},
+                {QStringLiteral("image"), ov.image},
+                {QStringLiteral("monthlyListeners"), ov.monthlyListeners},
+            };
+            for (Track &t : ov.topTracks) {
+                if (const auto known = m_db.findLocalMatch(t.spotifyId, t.artist, t.title)) {
+                    t.id = known->id;
+                    t.ytId = known->ytId;
+                    t.state = known->state;
+                    t.filePath = known->filePath;
+                    t.codec = known->codec;
+                    t.bitrate = known->bitrate;
+                }
+            }
+            m_artistTopTracks.setTracks(ov.topTracks);
+            m_artistAlbums.clear();
+            for (const auto &a : ov.albums)
+                m_artistAlbums.append(a.toMap());
+            m_artistSingles.clear();
+            for (const auto &s : ov.singles)
+                m_artistSingles.append(s.toMap());
+            emit artistChanged();
+        });
+    };
+
+    if (!id.isEmpty()) {
+        loadById(id);
+        return;
+    }
+    m_spotifyWeb->searchCatalog(cleanName, 5, [this, seq, cleanName, loadById](SpotifySearchCatalog cat, QString err) {
+        if (seq != m_artistSeq)
+            return;
+        if (!err.isEmpty() || cat.artists.isEmpty()) {
+            m_artistLoading = false;
+            m_artistError = err.isEmpty() ? QStringLiteral("Artiste « %1 » introuvable sur Spotify").arg(cleanName) : err;
+            emit artistChanged();
+            return;
+        }
+        int bestIdx = 0;
+        for (int i = 0; i < cat.artists.size(); ++i) {
+            if (cat.artists[i].name.compare(cleanName, Qt::CaseInsensitive) == 0) {
+                bestIdx = i;
+                break;
+            }
+        }
+        const auto &picked = cat.artists[bestIdx];
+        m_currentArtist = picked.toMap();
+        emit artistChanged();
+        loadById(picked.id);
+    });
+}
+
+void Backend::playArtistTop(bool shuffleOn, int startRow)
+{
+    playTrackSequence(m_artistTopTracks.tracks(), startRow, shuffleOn);
+}
+
+void Backend::openSpotifyAlbum(const QString &albumId, const QString &title, const QString &artist,
+                               const QString &cover, const QString &year, const QString &kind)
+{
+    const quint64 seq = ++m_collectionSeq;
+    m_currentCollection = {
+        {QStringLiteral("collectionKind"), QStringLiteral("album")},
+        {QStringLiteral("albumId"), albumId},
+        {QStringLiteral("title"), title},
+        {QStringLiteral("artist"), artist},
+        {QStringLiteral("artistId"), QString()},
+        {QStringLiteral("cover"), cover},
+        {QStringLiteral("year"), year},
+        {QStringLiteral("kind"), kind.isEmpty() ? QStringLiteral("Album") : kind},
+    };
+    m_collectionTracks.setTracks({});
+    m_collectionLoading = true;
+    emit collectionChanged();
+    emit collectionOpened();
+
+    m_spotifyWeb->albumDetail(albumId, [this, seq](SpotifyAlbumDetail det, QString err) {
+        if (seq != m_collectionSeq)
+            return;
+        m_collectionLoading = false;
+        if (!err.isEmpty()) {
+            emit toast(QStringLiteral("Album introuvable : %1").arg(err), true);
+            emit collectionChanged();
+            return;
+        }
+        m_currentCollection[QStringLiteral("title")] = det.name;
+        m_currentCollection[QStringLiteral("artist")] = det.artist;
+        m_currentCollection[QStringLiteral("artistId")] = det.artistId;
+        if (!det.cover.isEmpty())
+            m_currentCollection[QStringLiteral("cover")] = det.cover;
+        if (!det.year.isEmpty())
+            m_currentCollection[QStringLiteral("year")] = det.year;
+        m_currentCollection[QStringLiteral("kind")] = det.kind;
+        for (Track &t : det.tracks) {
+            if (const auto known = m_db.findLocalMatch(t.spotifyId, t.artist, t.title)) {
+                t.id = known->id;
+                t.ytId = known->ytId;
+                t.state = known->state;
+                t.filePath = known->filePath;
+                t.codec = known->codec;
+                t.bitrate = known->bitrate;
+            }
+        }
+        m_collectionTracks.setTracks(det.tracks);
+        emit collectionChanged();
+    });
+}
+
+void Backend::openSpotifyPlaylist(const QString &playlistId, const QString &title,
+                                  const QString &owner, const QString &cover)
+{
+    const quint64 seq = ++m_collectionSeq;
+    m_currentCollection = {
+        {QStringLiteral("collectionKind"), QStringLiteral("spotifyPlaylist")},
+        {QStringLiteral("playlistId"), playlistId},
+        {QStringLiteral("title"), title},
+        {QStringLiteral("subtitle"), owner},
+        {QStringLiteral("cover"), cover},
+    };
+    m_collectionTracks.setTracks({});
+    m_collectionLoading = true;
+    emit collectionChanged();
+    emit collectionOpened();
+
+    m_spotifyWeb->playlistTracks(playlistId, [this, seq](QString resolvedName, QList<Track> tracks, QString err) {
+        if (seq != m_collectionSeq)
+            return;
+        m_collectionLoading = false;
+        if (!err.isEmpty() && tracks.isEmpty()) {
+            emit toast(QStringLiteral("Playlist introuvable : %1").arg(err), true);
+            emit collectionChanged();
+            return;
+        }
+        if (!resolvedName.isEmpty())
+            m_currentCollection[QStringLiteral("title")] = resolvedName;
+        for (Track &t : tracks) {
+            if (const auto known = m_db.findLocalMatch(t.spotifyId, t.artist, t.title)) {
+                t.id = known->id;
+                t.ytId = known->ytId;
+                t.state = known->state;
+                t.filePath = known->filePath;
+                t.codec = known->codec;
+                t.bitrate = known->bitrate;
+            }
+        }
+        m_collectionTracks.setTracks(tracks);
+        emit collectionChanged();
+    });
+}
+
 void Backend::openDiscoverCollection(const QString &kind, const QVariantMap &item)
 {
     const quint64 seq = ++m_collectionSeq;
@@ -1909,7 +2149,10 @@ void Backend::playTrackSequence(const QList<Track> &tracks, int startRow, bool s
         return;
     }
 
-    auto startWithFirst = [this, queue](const Track &firstReady) {
+    const quint64 seq = ++m_playSeq;
+    auto startWithFirst = [this, seq, queue](const Track &firstReady) {
+        if (seq != m_playSeq)
+            return;
         QList<Track> initial{firstReady};
         QList<Track> toResolve;
         for (const Track &t : queue) {
@@ -1917,21 +2160,23 @@ void Backend::playTrackSequence(const QList<Track> &tracks, int startRow, bool s
                 const Track saved = t.id > 0 ? t : m_db.upsertTrack(t);
                 if (saved.id != firstReady.id)
                     initial.append(saved);
-            } else if (toResolve.size() < 8) {
+            } else if (toResolve.size() < 30) {
                 toResolve.append(t);
             }
         }
         m_playingPlaylistId = 0;
         m_player->playList(initial, 0, false, true);
 
-        // Résout et ajoute en file jusqu'à 8 titres externes suivants, un par un.
+        // Résout et ajoute en file jusqu'à 30 titres externes suivants, un par un.
         if (!toResolve.isEmpty()) {
             auto nextStep = std::make_shared<std::function<void(int)>>();
             std::weak_ptr<std::function<void(int)>> weak = nextStep;
-            *nextStep = [this, toResolve, weak](int idx) {
-                if (idx >= toResolve.size())
+            *nextStep = [this, seq, toResolve, weak](int idx) {
+                if (seq != m_playSeq || idx >= toResolve.size())
                     return;
-                resolve(toResolve[idx], [this, idx, weak](std::optional<Track> r, QString) {
+                resolve(toResolve[idx], [this, seq, idx, weak](std::optional<Track> r, QString) {
+                    if (seq != m_playSeq)
+                        return;
                     if (r)
                         m_player->enqueue(*r, false);
                     if (auto fn = weak.lock())
@@ -1945,8 +2190,9 @@ void Backend::playTrackSequence(const QList<Track> &tracks, int startRow, bool s
     if (!first.ytId.isEmpty()) {
         startWithFirst(first.id > 0 ? first : m_db.upsertTrack(first));
     } else {
-        emit toast(QStringLiteral("Recherche de « %1 » sur YouTube…").arg(first.title), false);
-        resolve(first, [this, startWithFirst](std::optional<Track> r, QString err) {
+        resolve(first, [this, seq, startWithFirst](std::optional<Track> r, QString err) {
+            if (seq != m_playSeq)
+                return;
             if (!r) {
                 emit toast(err.isEmpty() ? QStringLiteral("Morceau introuvable") : err, true);
                 return;
@@ -1989,11 +2235,15 @@ void Backend::startDj(int vibeIndex)
     playTrackSequence(queue, 0, false);
 }
 
-void Backend::saveCollectionAsPlaylist()
+void Backend::saveCollectionAsPlaylist(bool download)
 {
     const QList<Track> tracks = m_collectionTracks.tracks();
     const QString rawTitle = m_currentCollection.value("title").toString().trimmed();
-    const QString title = rawTitle.isEmpty() ? m_currentCollection.value("name").toString().trimmed() : rawTitle;
+    QString title = rawTitle.isEmpty() ? m_currentCollection.value("name").toString().trimmed() : rawTitle;
+    const QString artist = m_currentCollection.value("artist").toString().trimmed();
+    const QString kind = m_currentCollection.value("collectionKind").toString();
+    if (kind == QLatin1String("album") && !artist.isEmpty() && !title.contains(artist, Qt::CaseInsensitive))
+        title = artist + QStringLiteral(" — ") + title;
     if (title.isEmpty() || tracks.isEmpty()) {
         emit toast(QStringLiteral("Aucun morceau à enregistrer"), true);
         return;
@@ -2006,6 +2256,8 @@ void Backend::saveCollectionAsPlaylist()
         if (!t.ytId.isEmpty()) {
             const Track saved = t.id > 0 ? t : m_db.upsertTrack(t);
             m_db.addToPlaylist(pid, saved.id);
+            if (download)
+                m_dl->enqueue(saved.id);
             ++added;
         } else {
             toResolve.append(t);
@@ -2014,26 +2266,40 @@ void Backend::saveCollectionAsPlaylist()
     refreshPlaylists();
     emit collabPlaylistOpened(pid);
     if (!toResolve.isEmpty()) {
-        emit toast(QStringLiteral("Playlist « %1 » créée (%2 ajoutés, %3 en recherche…)").arg(title).arg(added).arg(toResolve.size()), false);
+        emit toast(download
+                       ? QStringLiteral("Album « %1 » : %2 prêt(s), %3 en recherche et téléchargement…").arg(title).arg(added).arg(toResolve.size())
+                       : QStringLiteral("Playlist « %1 » créée (%2 ajoutés, %3 en recherche…)").arg(title).arg(added).arg(toResolve.size()),
+                   false);
         auto step = std::make_shared<std::function<void(int)>>();
         std::weak_ptr<std::function<void(int)>> weak = step;
-        *step = [this, pid, toResolve, weak](int idx) {
+        *step = [this, pid, toResolve, download, weak](int idx) {
             if (idx >= toResolve.size()) {
                 refreshPlaylists();
                 if (m_currentPlaylistId == pid)
                     openPlaylist(pid);
                 return;
             }
-            resolve(toResolve[idx], [this, pid, idx, weak](std::optional<Track> r, QString) {
-                if (r)
+            resolve(toResolve[idx], [this, pid, idx, download, weak](std::optional<Track> r, QString) {
+                if (r) {
                     m_db.addToPlaylist(pid, r->id);
+                    if (download)
+                        m_dl->enqueue(r->id);
+                }
+                if ((idx + 1) % 2 == 0) {
+                    refreshPlaylists();
+                    if (m_currentPlaylistId == pid)
+                        openPlaylist(pid);
+                }
                 if (auto fn = weak.lock())
                     (*fn)(idx + 1);
             });
         };
         (*step)(0);
     } else {
-        emit toast(QStringLiteral("Playlist « %1 » créée (%2 titres)").arg(title).arg(added), false);
+        emit toast(download
+                       ? QStringLiteral("Playlist « %1 » créée et %2 titre(s) mis en téléchargement").arg(title).arg(added)
+                       : QStringLiteral("Playlist « %1 » créée (%2 titres)").arg(title).arg(added),
+                   false);
     }
 }
 

@@ -10,6 +10,42 @@
 #include "Database.h"
 #include "Track.h"
 
+struct SpotifyArtistSummary {
+    QString id, name, image;
+    QVariantMap toMap() const;
+};
+
+struct SpotifyAlbumSummary {
+    QString id, name, artist, artistId, cover, year, kind;
+    int trackCount = 0;
+    QVariantMap toMap() const;
+};
+
+struct SpotifyPlaylistSummary {
+    QString id, name, owner, cover;
+    QVariantMap toMap() const;
+};
+
+struct SpotifySearchCatalog {
+    QList<Track> tracks;
+    QList<SpotifyArtistSummary> artists;
+    QList<SpotifyAlbumSummary> albums;
+    QList<SpotifyPlaylistSummary> playlists;
+};
+
+struct SpotifyArtistOverview {
+    QString id, name, image;
+    qint64 monthlyListeners = 0;
+    QList<Track> topTracks;
+    QList<SpotifyAlbumSummary> albums;
+    QList<SpotifyAlbumSummary> singles;
+};
+
+struct SpotifyAlbumDetail {
+    QString id, name, artist, artistId, cover, year, kind;
+    QList<Track> tracks;
+};
+
 // Session du lecteur web de Spotify (open.spotify.com) : marche avec un compte GRATUIT,
 // sans application développeur (que Spotify réserve depuis 2026 aux comptes Premium).
 //
@@ -41,6 +77,12 @@ public:
     void playlistTracks(const QString &id, std::function<void(QString name, QList<Track>, QString error)> cb);
     // Recherche de morceaux via la session web (fonctionne avec un compte gratuit, sans app développeur).
     void searchTracks(const QString &queryText, int limit, std::function<void(QList<Track>, QString error)> cb);
+    // Recherche complète catalogue (titres, artistes, albums, playlists) via Pathfinder.
+    void searchCatalog(const QString &queryText, int limit, std::function<void(SpotifySearchCatalog, QString error)> cb);
+    // Page artiste : avatar, auditeurs mensuels, top titres, albums, singles/EP.
+    void artistOverview(const QString &artistId, std::function<void(SpotifyArtistOverview, QString error)> cb);
+    // Détail d'un album : métadonnées et liste complète des titres.
+    void albumDetail(const QString &albumId, std::function<void(SpotifyAlbumDetail, QString error)> cb);
 
 private:
     struct Token {
@@ -91,3 +133,6 @@ QList<Track> pathfinderLikedTracks(const QJsonObject &tracksPage, int *total);
 QList<RemotePlaylist> pathfinderLibrary(const QJsonObject &libraryPage, int *total);
 QList<Track> parseSpotifyApiSearchTracks(const QJsonObject &root);
 QList<Track> pathfinderSearchTracks(const QJsonObject &data);
+SpotifySearchCatalog pathfinderSearchCatalog(const QJsonObject &data);
+SpotifyArtistOverview pathfinderArtistOverview(const QJsonObject &data);
+SpotifyAlbumDetail pathfinderAlbumDetail(const QJsonObject &data);

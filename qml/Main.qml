@@ -345,7 +345,7 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 Layout.margins: win.width < 920 ? 18 : 28
                 Layout.bottomMargin: 8
-                currentIndex: ["search", "playlist", "queue", "import", "settings", "lyrics", "stats", "jam", "updates"].indexOf(win.view)
+                currentIndex: ["search", "playlist", "queue", "import", "settings", "lyrics", "stats", "jam", "updates", "artist", "collection"].indexOf(win.view)
 
                 SearchView { id: searchView }
                 PlaylistView { id: playlistView }
@@ -359,6 +359,113 @@ ApplicationWindow {
                 StatsView {}
                 JamView {}
                 UpdatesView {}
+                ArtistView {}
+                ColumnLayout {
+                    id: collectionView
+                    spacing: 14
+                    readonly property var item: backend.currentCollection
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 18
+                        Rectangle {
+                            Layout.preferredWidth: 108
+                            Layout.preferredHeight: 108
+                            radius: 8
+                            color: OTheme.panel2
+                            clip: true
+                            Image {
+                                anchors.fill: parent
+                                source: collectionView.item.cover || ""
+                                sourceSize: Qt.size(216, 216)
+                                fillMode: Image.PreserveAspectCrop
+                                asynchronous: true
+                                cache: true
+                            }
+                        }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Text {
+                                text: collectionView.item.kind || "Collection"
+                                color: OTheme.muted
+                                font.pixelSize: 12
+                            }
+                            Text {
+                                text: collectionView.item.title || collectionView.item.name || ""
+                                color: OTheme.text
+                                font.pixelSize: 28
+                                font.weight: Font.Bold
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                            }
+                            RowLayout {
+                                spacing: 8
+                                AbstractButton {
+                                    visible: !!(collectionView.item.artist)
+                                    padding: 0
+                                    focusPolicy: Qt.NoFocus
+                                    onClicked: backend.openArtist(
+                                        collectionView.item.artistId || "",
+                                        collectionView.item.artist || "", "")
+                                    background: Item {}
+                                    contentItem: Text {
+                                        text: collectionView.item.artist || ""
+                                        color: OTheme.accent
+                                        font.pixelSize: 14
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+                                Text {
+                                    text: collectionView.item.year || collectionView.item.subtitle || ""
+                                    color: OTheme.muted
+                                    font.pixelSize: 13
+                                }
+                            }
+                            RowLayout {
+                                Layout.topMargin: 4
+                                spacing: 8
+                                PillButton {
+                                    text: "Lire"
+                                    iconName: "play"
+                                    primary: true
+                                    enabled: !backend.collectionLoading && backend.collectionTracks.count > 0
+                                    onClicked: backend.playCollection(false, 0)
+                                }
+                                PillButton {
+                                    text: "Aléatoire"
+                                    iconName: "shuffle"
+                                    enabled: !backend.collectionLoading && backend.collectionTracks.count > 0
+                                    onClicked: backend.playCollection(true, 0)
+                                }
+                                PillButton {
+                                    text: "Enregistrer"
+                                    iconName: "plus"
+                                    enabled: !backend.collectionLoading && backend.collectionTracks.count > 0
+                                    onClicked: backend.saveCollectionAsPlaylist(false)
+                                }
+                                PillButton {
+                                    text: "Télécharger"
+                                    iconName: "download-circle"
+                                    enabled: !backend.collectionLoading && backend.collectionTracks.count > 0
+                                    onClicked: backend.saveCollectionAsPlaylist(true)
+                                }
+                            }
+                        }
+                    }
+                    RowLayout {
+                        visible: backend.collectionLoading
+                        spacing: 10
+                        Spinner {}
+                        Text { text: "Chargement des morceaux…"; color: OTheme.muted; font.pixelSize: 14 }
+                    }
+                    TrackList {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        visible: !backend.collectionLoading
+                        listName: "collection"
+                        model: backend.collectionTracks
+                    }
+                }
             }
         }
 
@@ -386,6 +493,14 @@ ApplicationWindow {
         function onCollabPlaylistOpened(id) {
             if (!OTheme.mobile && id > 0)
                 win.navigate("playlist", id)
+        }
+        function onArtistPageOpened() {
+            if (!OTheme.mobile)
+                win.navigate("artist", 0)
+        }
+        function onCollectionOpened() {
+            if (!OTheme.mobile)
+                win.navigate("collection", 0)
         }
         function onStylesCatalogChanged() {
             if (styleDialog.opened && styleDialog.trackId > 0)

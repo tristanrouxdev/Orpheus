@@ -224,6 +224,15 @@ Item {
                             font.pixelSize: 15
                             elide: Text.ElideRight
                             Layout.fillWidth: true
+                            MouseArea {
+                                anchors.fill: parent
+                                enabled: backend.artist !== ""
+                                onClicked: {
+                                    const a = backend.artist
+                                    root.close()
+                                    backend.openArtist("", a, "")
+                                }
+                            }
                         }
                     }
                     Text {

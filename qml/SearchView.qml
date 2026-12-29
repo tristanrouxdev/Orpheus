@@ -114,8 +114,152 @@ Item {
                 spacing: 8
                 WheelScroll { flickable: scroll.contentItem }
 
+                // Artistes
+                Text {
+                    visible: backend.searchArtists.length > 0
+                    text: "Artistes"
+                    color: OTheme.text
+                    font.pixelSize: 17
+                    font.weight: Font.DemiBold
+                }
+                ListView {
+                    visible: backend.searchArtists.length > 0
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 126
+                    orientation: ListView.Horizontal
+                    spacing: 12
+                    clip: true
+                    model: backend.searchArtists
+                    delegate: AbstractButton {
+                        required property var modelData
+                        width: 96
+                        height: 124
+                        hoverEnabled: true
+                        focusPolicy: Qt.NoFocus
+                        onClicked: backend.openArtist(modelData.id, modelData.name, modelData.image)
+                        background: Rectangle {
+                            radius: 10
+                            color: parent.hovered ? OTheme.panel2 : "transparent"
+                        }
+                        contentItem: ColumnLayout {
+                            spacing: 6
+                            Rectangle {
+                                Layout.preferredWidth: 80
+                                Layout.preferredHeight: 80
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.topMargin: 8
+                                radius: 40
+                                color: OTheme.panel2
+                                clip: true
+                                Icon {
+                                    anchors.centerIn: parent
+                                    iconName: "users"
+                                    size: 26
+                                    color: OTheme.muted
+                                    visible: dArtImg.status !== Image.Ready
+                                }
+                                Image {
+                                    id: dArtImg
+                                    anchors.fill: parent
+                                    source: modelData.image || ""
+                                    sourceSize: Qt.size(160, 160)
+                                    fillMode: Image.PreserveAspectCrop
+                                    asynchronous: true
+                                    cache: true
+                                }
+                            }
+                            Text {
+                                text: modelData.name || ""
+                                color: OTheme.text
+                                font.pixelSize: 12
+                                font.weight: Font.Medium
+                                horizontalAlignment: Text.AlignHCenter
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 4
+                                Layout.rightMargin: 4
+                            }
+                        }
+                    }
+                }
+
+                // Albums
+                Text {
+                    visible: backend.searchAlbums.length > 0
+                    Layout.topMargin: backend.searchArtists.length > 0 ? 10 : 0
+                    text: "Albums"
+                    color: OTheme.text
+                    font.pixelSize: 17
+                    font.weight: Font.DemiBold
+                }
+                ListView {
+                    visible: backend.searchAlbums.length > 0
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 184
+                    orientation: ListView.Horizontal
+                    spacing: 12
+                    clip: true
+                    model: backend.searchAlbums
+                    delegate: AbstractButton {
+                        required property var modelData
+                        width: 140
+                        height: 180
+                        hoverEnabled: true
+                        focusPolicy: Qt.NoFocus
+                        onClicked: backend.openSpotifyAlbum(
+                            modelData.id, modelData.name, modelData.artist,
+                            modelData.cover, modelData.year, modelData.kind)
+                        background: Rectangle {
+                            radius: 10
+                            color: parent.hovered ? OTheme.hover : OTheme.panel2
+                            border.color: OTheme.border
+                        }
+                        contentItem: ColumnLayout {
+                            spacing: 5
+                            Rectangle {
+                                Layout.preferredWidth: 120
+                                Layout.preferredHeight: 120
+                                Layout.alignment: Qt.AlignHCenter
+                                Layout.topMargin: 10
+                                radius: 6
+                                color: OTheme.panel
+                                clip: true
+                                Image {
+                                    anchors.fill: parent
+                                    source: modelData.cover || ""
+                                    sourceSize: Qt.size(240, 240)
+                                    fillMode: Image.PreserveAspectCrop
+                                    asynchronous: true
+                                    cache: true
+                                }
+                            }
+                            Text {
+                                text: modelData.name || ""
+                                color: OTheme.text
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 8
+                                Layout.rightMargin: 8
+                            }
+                            Text {
+                                text: [modelData.artist || "", modelData.year || ""].filter(x => x !== "").join(" · ")
+                                color: OTheme.muted
+                                font.pixelSize: 11
+                                elide: Text.ElideRight
+                                Layout.fillWidth: true
+                                Layout.leftMargin: 8
+                                Layout.rightMargin: 8
+                                Layout.bottomMargin: 6
+                            }
+                        }
+                    }
+                }
+
                 Text {
                     visible: backend.localResults.count > 0
+                    Layout.topMargin: (backend.searchArtists.length > 0 || backend.searchAlbums.length > 0) ? 10 : 0
                     text: "Déjà en local"
                     color: OTheme.text
                     font.pixelSize: 17
@@ -144,7 +288,9 @@ Item {
                     model: backend.searchResults
                 }
                 Text {
-                    visible: backend.searchResults.count === 0 && backend.localResults.count === 0 && backend.searchError === ""
+                    visible: backend.searchResults.count === 0 && backend.localResults.count === 0
+                             && backend.searchArtists.length === 0 && backend.searchAlbums.length === 0
+                             && backend.searchError === ""
                              && !OTheme.mobile  // raccourcis clavier
                     Layout.topMargin: 40
                     Layout.alignment: Qt.AlignHCenter
