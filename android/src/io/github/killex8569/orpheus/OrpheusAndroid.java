@@ -2,6 +2,7 @@ package io.github.killex8569.orpheus;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.Dialog;
 import android.content.ContentResolver;
 import android.content.ContentUris;
@@ -43,6 +44,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLConnection;
@@ -226,8 +228,12 @@ public class OrpheusAndroid {
     public static void updateMedia(final Context ctx, final String title, final String artist, final String cover,
                                    final boolean playing, final long position, final long duration,
                                    final boolean shuffle, final int repeat) {
+        if (shuttingDown.get())
+            return;
         final Context app = appContext(ctx);
         main.post(() -> {
+            if (shuttingDown.get())
+                return;
             OrpheusService.title = title;
             OrpheusService.artist = artist;
             OrpheusService.playing = playing;
@@ -750,21 +756,118 @@ public class OrpheusAndroid {
     }
 
     private static final AtomicBoolean shuttingDown = new AtomicBoolean(false);
+    private static WeakReference<Activity> currentActivity = new WeakReference<>(null);
+    private static volatile Context appCtxRef = null;
+    private static volatile boolean activityInForeground = false;
+    private static volatile boolean sawAppTask = false;
+    private static volatile int activeTaskId = -1;
+    private static int missingTaskPolls = 0;
+    private static boolean taskWatchRunning = false;
+
+    public static boolean isShuttingDown() {
+        return shuttingDown.get();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean hasLiveAppTask(Context ctx) {
+        try {
+            ActivityManager am = (ActivityManager) appContext(ctx).getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null)
+                return true;
+            List<ActivityManager.AppTask> tasks = am.getAppTasks();
+            if (tasks == null || tasks.isEmpty())
+                return false;
+            for (ActivityManager.AppTask task : tasks) {
+                if (task == null)
+                    continue;
+                ActivityManager.RecentTaskInfo info = task.getTaskInfo();
+                if (info == null)
+                    continue;
+                int tid = Build.VERSION.SDK_INT >= 29 ? info.taskId : info.id;
+                if (tid == activeTaskId || tid != -1 || info.numActivities > 0 || info.topActivity != null)
+                    return true;
+            }
+            return false;
+        } catch (Throwable ignore) {
+            return true;
+        }
+    }
+
+    private static final Runnable taskWatchRunnable = new Runnable() {
+        @Override
+        public void run() {
+            Context ctx = appCtxRef;
+            if (shuttingDown.get() || activityInForeground || !sawAppTask || ctx == null) {
+                taskWatchRunning = false;
+                missingTaskPolls = 0;
+                return;
+            }
+            if (hasLiveAppTask(ctx)) {
+                missingTaskPolls = 0;
+                main.postDelayed(this, 1000);
+                return;
+            }
+            missingTaskPolls++;
+            if (missingTaskPolls >= 2) {
+                taskWatchRunning = false;
+                shutdownCompletely(ctx);
+                return;
+            }
+            main.postDelayed(this, 400);
+        }
+    };
+
+    static void onActivityCreated(Activity act) {
+        currentActivity = new WeakReference<>(act);
+        appCtxRef = appContext(act);
+        activeTaskId = act.getTaskId();
+    }
+
+    static void onActivityResumed(Activity act) {
+        currentActivity = new WeakReference<>(act);
+        appCtxRef = appContext(act);
+        activeTaskId = act.getTaskId();
+        activityInForeground = true;
+        missingTaskPolls = 0;
+        main.removeCallbacks(taskWatchRunnable);
+        taskWatchRunning = false;
+        if (hasLiveAppTask(act))
+            sawAppTask = true;
+    }
+
+    static void onActivityPaused(Activity act) {
+        activityInForeground = false;
+        if (hasLiveAppTask(act))
+            sawAppTask = true;
+        if (sawAppTask && !shuttingDown.get() && !taskWatchRunning) {
+            taskWatchRunning = true;
+            main.postDelayed(taskWatchRunnable, 800);
+        }
+    }
 
     public static void shutdownCompletely(final Context ctx) {
         if (!shuttingDown.compareAndSet(false, true))
             return;
         final Context app = appContext(ctx);
+        main.removeCallbacks(taskWatchRunnable);
+        taskWatchRunning = false;
         Runnable cleanup = () -> {
             try {
                 if (OrpheusService.instance != null)
-                    OrpheusService.instance.finish();
+                    OrpheusService.instance.shutdownNow();
             } catch (Throwable ignore) {
             }
+            OrpheusService.title = "";
+            OrpheusService.artist = "";
+            OrpheusService.playing = false;
+            OrpheusService.coverUrl = "";
+            OrpheusService.cover = null;
+            OrpheusService.position = 0;
+            OrpheusService.duration = 0;
             try {
                 android.app.NotificationManager nm = app.getSystemService(android.app.NotificationManager.class);
                 if (nm != null)
-                    nm.cancel(1);
+                    nm.cancelAll();
             } catch (Throwable ignore) {
             }
             try {
@@ -772,6 +875,12 @@ public class OrpheusAndroid {
             } catch (Throwable ignore) {
             }
             command("quit");
+            try {
+                Activity act = currentActivity.get();
+                if (act != null && !act.isFinishing() && !act.isDestroyed())
+                    act.finishAndRemoveTask();
+            } catch (Throwable ignore) {
+            }
         };
         if (Looper.myLooper() == Looper.getMainLooper())
             cleanup.run();

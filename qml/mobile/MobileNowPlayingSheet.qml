@@ -208,21 +208,30 @@ Item {
                         elide: Text.ElideRight
                         Layout.fillWidth: true
                     }
-                    Text {
-                        text: backend.artist + (backend.album !== "" ? " • " + backend.album : "")
-                        color: "#CCFFFFFF"
-                        font.pixelSize: 15
-                        elide: Text.ElideRight
+                    RowLayout {
                         Layout.fillWidth: true
+                        spacing: 6
+                        Icon {
+                            visible: backend.source === "local"
+                            iconName: "download-circle"
+                            size: 15
+                            color: MobileTheme.accent
+                            Layout.alignment: Qt.AlignVCenter
+                        }
+                        Text {
+                            text: backend.artist + (backend.album !== "" ? " • " + backend.album : "")
+                            color: "#CCFFFFFF"
+                            font.pixelSize: 15
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
                     }
                     Text {
                         visible: text !== ""
                         text: backend.jam.active ? "Jam · " + backend.jam.statusText
                               : backend.status !== "" ? backend.status + (backend.cacheProgress > 0 ? " " + Math.round(backend.cacheProgress) + " %" : "")
-                              : backend.quality !== "" ? backend.quality + " · Local"
-                              : backend.source === "local" ? "En local"
-                              : backend.source === "stream" ? "Streaming" : ""
-                        color: backend.jam.active || backend.source === "local" ? MobileTheme.accent : MobileTheme.warn
+                              : ""
+                        color: backend.jam.active ? MobileTheme.accent : "#D0D0D0"
                         font.pixelSize: 12
                         font.weight: Font.Medium
                         elide: Text.ElideRight

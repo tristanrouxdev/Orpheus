@@ -95,6 +95,17 @@ int main(int argc, char *argv[])
 #endif
 #ifdef Q_OS_ANDROID
     setupAndroidMedia(&backend);
+    QObject::connect(&app, &QGuiApplication::applicationStateChanged, &app, [&engine](Qt::ApplicationState state) {
+        if (state != Qt::ApplicationActive)
+            return;
+        auto requestRepaint = [&engine] {
+            for (QObject *o : engine.rootObjects())
+                if (auto *w = qobject_cast<QQuickWindow *>(o); w && w->isVisible())
+                    w->requestUpdate();
+        };
+        requestRepaint();
+        QTimer::singleShot(120, &engine, requestRepaint);
+    });
 #endif
 #ifdef Q_OS_IOS
     IosBridge::configureAppearance();

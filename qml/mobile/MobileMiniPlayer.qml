@@ -78,6 +78,13 @@ Rectangle {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 4
+                Icon {
+                    visible: backend.source === "local"
+                    iconName: "download-circle"
+                    size: 13
+                    color: MobileTheme.accent
+                    Layout.alignment: Qt.AlignVCenter
+                }
                 Text {
                     text: backend.artist
                     color: "#D8D8D8"
@@ -92,16 +99,11 @@ Rectangle {
                             return "• Jam"
                         if (backend.status !== "")
                             return "• " + backend.status + (backend.cacheProgress > 0 ? " " + Math.round(backend.cacheProgress) + "%" : "")
-                        if (backend.source === "local")
-                            return "• Local"
-                        if (backend.source === "stream")
-                            return "• Stream"
                         return ""
                     }
                     visible: badge !== ""
                     text: badge
-                    color: backend.jam.active || backend.source === "local" ? MobileTheme.accent
-                         : backend.status !== "" ? "#D0D0D0" : MobileTheme.warn
+                    color: backend.jam.active ? MobileTheme.accent : "#D0D0D0"
                     font.pixelSize: 12
                     font.weight: Font.Medium
                 }

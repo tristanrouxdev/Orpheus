@@ -639,8 +639,6 @@ void Backend::play(const QString &list, int row)
             if (!m->at(i)->ytId.isEmpty() && m->at(i)->duration < 20 * 60)
                 context.append(*m->at(i));
     }
-    if (t->ytId.isEmpty())
-        emit toast(QStringLiteral("Recherche de la meilleure source sur YouTube…"), false);
     const quint64 seq = ++m_playSeq;
     resolve(*t, [this, seq, context](std::optional<Track> tr, QString err) {
         if (seq != m_playSeq)
@@ -840,7 +838,6 @@ void Backend::addToJam(const QList<Track> &tracks)
             ready.append(t);
             continue;
         }
-        emit toast(QStringLiteral("Recherche de la meilleure source sur YouTube…"), false);
         resolve(t, [this](std::optional<Track> r, QString err) {
             if (!r) {
                 emit toast(err, true);

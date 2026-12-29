@@ -27,6 +27,7 @@ public class OrpheusActivity extends QtActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        OrpheusAndroid.onActivityCreated(this);
         Intent watcher = new Intent(this, OrpheusTaskWatcher.class);
         try {
             taskWatcherBound = bindService(watcher, taskWatcherConn, Context.BIND_AUTO_CREATE);
@@ -37,6 +38,18 @@ public class OrpheusActivity extends QtActivity {
         } catch (Throwable ignore) {
         }
         handleDeepLink(getIntent());
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        OrpheusAndroid.onActivityResumed(this);
+    }
+
+    @Override
+    protected void onPause() {
+        OrpheusAndroid.onActivityPaused(this);
+        super.onPause();
     }
 
     @Override
@@ -56,9 +69,12 @@ public class OrpheusActivity extends QtActivity {
             }
         }
         final boolean changing = isChangingConfigurations();
-        super.onDestroy();
-        if (!changing)
+        if (!changing) {
+            // Exécuté AVANT super.onDestroy() car QtActivityBase.onDestroy() appelle
+            // QtNative.terminateQt() / System.exit(0) qui empêchait d'atteindre notre code.
             OrpheusAndroid.shutdownCompletely(this);
+        }
+        super.onDestroy();
     }
 
     private void handleDeepLink(Intent intent) {

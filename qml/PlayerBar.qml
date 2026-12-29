@@ -43,21 +43,30 @@ Rectangle {
             elide: Text.ElideRight
             Layout.fillWidth: true
         }
-        Text {
-            text: backend.artist
-            color: OTheme.muted
-            font.pixelSize: 12
-            elide: Text.ElideRight
+        RowLayout {
             Layout.fillWidth: true
+            spacing: 5
+            Icon {
+                visible: backend.source === "local"
+                iconName: "download-circle"
+                size: 13
+                color: OTheme.ok
+                Layout.alignment: Qt.AlignVCenter
+            }
+            Text {
+                text: backend.artist
+                color: OTheme.muted
+                font.pixelSize: 12
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+            }
         }
         Text {
             visible: text !== ""
             text: backend.jam.active ? "Jam · " + backend.jam.statusText
                   : backend.status !== "" ? backend.status + (backend.cacheProgress > 0 ? " " + Math.round(backend.cacheProgress) + " %" : "")
-                  : backend.source === "local" ? "local"
-                  : backend.source === "stream" ? "streaming" : ""
-            color: backend.jam.active ? OTheme.accent
-                 : backend.status !== "" ? OTheme.muted : backend.source === "local" ? OTheme.ok : OTheme.warn
+                  : ""
+            color: backend.jam.active ? OTheme.accent : OTheme.muted
             font.pixelSize: 11
             elide: Text.ElideRight
             Layout.fillWidth: true

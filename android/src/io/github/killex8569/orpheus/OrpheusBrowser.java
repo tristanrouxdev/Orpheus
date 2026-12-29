@@ -1,5 +1,6 @@
 package io.github.killex8569.orpheus;
 
+import android.content.Intent;
 import android.media.MediaDescription;
 import android.media.browse.MediaBrowser;
 import android.media.session.MediaSession;
@@ -16,18 +17,35 @@ public class OrpheusBrowser extends MediaBrowserService {
     @Override
     public void onCreate() {
         super.onCreate();
-        if (OrpheusService.instance != null)
+        if (!OrpheusAndroid.isShuttingDown()
+            && OrpheusService.instance != null
+            && OrpheusService.instance.session != null) {
             setSessionToken(OrpheusService.instance.session.getSessionToken());
+        }
     }
 
     @Override
     public BrowserRoot onGetRoot(String clientPackage, int clientUid, Bundle rootHints) {
-        // Rien à reprendre si Orpheus ne lit plus rien, ou si la session a changé depuis onCreate().
+        // Rien à reprendre si Orpheus s'arrête, ne lit plus rien, ou si la session a changé.
         OrpheusService service = OrpheusService.instance;
         MediaSession.Token token = getSessionToken();
-        if (service == null || token == null || !token.equals(service.session.getSessionToken()))
+        if (OrpheusAndroid.isShuttingDown()
+            || service == null
+            || service.session == null
+            || !service.session.isActive()
+            || OrpheusService.title.isEmpty()
+            || token == null
+            || !token.equals(service.session.getSessionToken())) {
             return null;
+        }
         return new BrowserRoot("orpheus", null);
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        OrpheusAndroid.shutdownCompletely(this);
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override

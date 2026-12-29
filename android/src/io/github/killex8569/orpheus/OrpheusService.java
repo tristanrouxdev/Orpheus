@@ -143,6 +143,10 @@ public class OrpheusService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (OrpheusAndroid.isShuttingDown() || session == null) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         // Boutons de la notification : l'action de l'intention est la commande.
         if (intent != null && intent.getAction() != null)
             OrpheusAndroid.command(intent.getAction());
@@ -151,6 +155,8 @@ public class OrpheusService extends Service {
     }
 
     void refresh() {
+        if (OrpheusAndroid.isShuttingDown() || session == null)
+            return;
         // Pochette : fond des commandes multimédias (Android 11+) et de l'écran verrouillé.
         MediaMetadata.Builder metadata = new MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, title)
@@ -215,10 +221,62 @@ public class OrpheusService extends Service {
         return new Notification.Action.Builder(Icon.createWithResource(this, icon), label, pending).build();
     }
 
-    void finish() {
+    void shutdownNow() {
+        title = "";
+        artist = "";
+        playing = false;
+        coverUrl = "";
+        cover = null;
+        position = 0;
+        duration = 0;
+        if (session != null) {
+            try {
+                session.setPlaybackState(new PlaybackState.Builder()
+                    .setState(PlaybackState.STATE_NONE, 0, 0f)
+                    .build());
+            } catch (Throwable ignore) {
+            }
+            try {
+                session.setMetadata(null);
+            } catch (Throwable ignore) {
+            }
+            try {
+                session.setActive(false);
+            } catch (Throwable ignore) {
+            }
+            try {
+                session.release();
+            } catch (Throwable ignore) {
+            }
+            session = null;
+        }
+        if (noisyReceiver != null) {
+            try {
+                unregisterReceiver(noisyReceiver);
+            } catch (IllegalArgumentException ignore) {
+            }
+            noisyReceiver = null;
+        }
         abandonFocus();
-        stopForeground(STOP_FOREGROUND_REMOVE);
+        if (wakeLock != null && wakeLock.isHeld())
+            wakeLock.release();
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } catch (Throwable ignore) {
+        }
+        try {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null) {
+                nm.cancel(NOTIFICATION_ID);
+                nm.cancelAll();
+            }
+        } catch (Throwable ignore) {
+        }
         stopSelf();
+    }
+
+    void finish() {
+        shutdownNow();
     }
 
     @Override
@@ -238,9 +296,16 @@ public class OrpheusService extends Service {
             noisyReceiver = null;
         }
         abandonFocus();
-        if (wakeLock.isHeld())
+        if (wakeLock != null && wakeLock.isHeld())
             wakeLock.release();
-        session.release();
+        if (session != null) {
+            try {
+                session.setActive(false);
+                session.release();
+            } catch (Throwable ignore) {
+            }
+            session = null;
+        }
         super.onDestroy();
     }
 
