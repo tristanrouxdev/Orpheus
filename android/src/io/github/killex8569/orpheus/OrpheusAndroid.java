@@ -11,6 +11,8 @@ import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
@@ -25,6 +27,8 @@ import android.util.Size;
 import androidx.core.content.FileProvider;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
@@ -544,9 +548,21 @@ public class OrpheusAndroid {
                 return;
             }
             final Dialog dialog = new Dialog(activity, android.R.style.Theme_DeviceDefault_NoActionBar);
-            web.getSettings().setJavaScriptEnabled(true);
-            web.getSettings().setDomStorageEnabled(true);
+            WebSettings settings = web.getSettings();
+            settings.setJavaScriptEnabled(true);
+            settings.setDomStorageEnabled(true);
+            settings.setAllowFileAccess(false);
+            settings.setAllowContentAccess(false);
+            settings.setGeolocationEnabled(false);
+            settings.setSaveFormData(false);
             web.setWebViewClient(new WebViewClient() {
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    Uri uri = request != null ? request.getUrl() : null;
+                    String scheme = (uri != null && uri.getScheme() != null) ? uri.getScheme().toLowerCase() : "";
+                    return !("https".equals(scheme) || "http".equals(scheme));
+                }
+
                 @Override
                 public void onPageStarted(WebView view, String url, Bitmap favicon) {
                     checkSession();
@@ -578,10 +594,48 @@ public class OrpheusAndroid {
             root.addView(web);
             dialog.setContentView(root);
             dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
-            dialog.setOnDismissListener(d -> web.destroy());
+            dialog.setOnDismissListener(d -> {
+                CookieManager.getInstance().removeAllCookies(null);
+                web.clearCache(true);
+                web.clearHistory();
+                web.destroy();
+            });
             dialog.show();
             web.loadUrl("https://accounts.spotify.com/login");
         });
+    }
+
+    @SuppressWarnings("deprecation")
+    public static void ensureMediaAudioRoute(Context ctx) {
+        try {
+            AudioManager am = (AudioManager) appContext(ctx).getSystemService(Context.AUDIO_SERVICE);
+            if (am == null)
+                return;
+            if (am.getMode() != AudioManager.MODE_NORMAL)
+                am.setMode(AudioManager.MODE_NORMAL);
+            if (Build.VERSION.SDK_INT >= 31) {
+                if (am.getCommunicationDevice() != null)
+                    am.clearCommunicationDevice();
+            } else {
+                boolean hasExternal = false;
+                for (AudioDeviceInfo info : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                    int type = info.getType();
+                    if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                        || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                        || type == AudioDeviceInfo.TYPE_USB_HEADSET
+                        || type == AudioDeviceInfo.TYPE_USB_DEVICE
+                        || type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                        || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                        || type == AudioDeviceInfo.TYPE_HEARING_AID) {
+                        hasExternal = true;
+                        break;
+                    }
+                }
+                if (hasExternal && am.isSpeakerphoneOn())
+                    am.setSpeakerphoneOn(false);
+            }
+        } catch (Throwable ignore) {
+        }
     }
 
     public static void moveTaskToBack(Context ctx) {

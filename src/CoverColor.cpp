@@ -1,7 +1,34 @@
 #include "CoverColor.h"
 
+#include <QCache>
+#include <QDateTime>
 #include <QFileInfo>
+#include <QImageReader>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QtGlobal>
+
+namespace {
+
+QMutex &cacheMutex()
+{
+    static QMutex m;
+    return m;
+}
+
+QCache<QString, QColor> &accentCache()
+{
+    static QCache<QString, QColor> c(512);
+    return c;
+}
+
+}  // namespace
+
+void clearCoverColorCache()
+{
+    QMutexLocker lock(&cacheMutex());
+    accentCache().clear();
+}
 
 QColor extractCoverAccentColor(const QImage &img, const QColor &fallback)
 {
@@ -67,10 +94,32 @@ QColor extractCoverAccentColor(const QImage &img, const QColor &fallback)
 
 QColor extractCoverAccentColorFromFile(const QString &filePath, const QColor &fallback)
 {
-    if (filePath.isEmpty() || !QFileInfo::exists(filePath))
+    if (filePath.isEmpty())
         return fallback;
-    QImage img;
-    if (!img.load(filePath))
+    const QFileInfo fi(filePath);
+    if (!fi.exists() || !fi.isFile())
         return fallback;
-    return extractCoverAccentColor(img, fallback);
+
+    const QString key = filePath + QLatin1Char(':') + QString::number(fi.lastModified().toMSecsSinceEpoch());
+    {
+        QMutexLocker lock(&cacheMutex());
+        if (const QColor *cached = accentCache().object(key))
+            return *cached;
+    }
+
+    QImageReader reader(filePath);
+    reader.setAutoTransform(true);
+    const QSize orig = reader.size();
+    if (orig.isValid() && (orig.width() > 32 || orig.height() > 32))
+        reader.setScaledSize(QSize(32, 32));
+    const QImage img = reader.read();
+    if (img.isNull())
+        return fallback;
+
+    const QColor result = extractCoverAccentColor(img, fallback);
+    {
+        QMutexLocker lock(&cacheMutex());
+        accentCache().insert(key, new QColor(result));
+    }
+    return result;
 }

@@ -52,6 +52,8 @@ void showSpotifyLogin();
 // Partage natif Android (feuille de partage) et liens profonds orpheus://collab.
 void shareText(const QString &title, const QString &text);
 QString consumePendingDeepLink();
+// Lecture en arrière-plan : garantit le routage média (hors mode appel / haut-parleur forcé).
+void ensureMediaAudioRoute();
 // Bouton Retour pendant la lecture : l'application passe en arrière-plan au lieu de quitter.
 void moveTaskToBack();
 

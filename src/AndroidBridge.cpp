@@ -184,6 +184,12 @@ QString consumePendingDeepLink()
     return QJniObject::callStaticObjectMethod(kClass, "consumePendingDeepLink", "()Ljava/lang/String;").toString();
 }
 
+void ensureMediaAudioRoute()
+{
+    const QJniObject ctx = QNativeInterface::QAndroidApplication::context();
+    QJniObject::callStaticMethod<void>(kClass, "ensureMediaAudioRoute", "(Landroid/content/Context;)V", ctx.object());
+}
+
 void moveTaskToBack()
 {
     const QJniObject ctx = QNativeInterface::QAndroidApplication::context();

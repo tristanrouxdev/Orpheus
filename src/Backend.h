@@ -86,6 +86,14 @@ class Backend : public QObject {
     Q_PROPERTY(bool hasJsRuntime READ hasJsRuntime CONSTANT)
     Q_PROPERTY(QString jsRuntimeName READ jsRuntimeName CONSTANT)
     Q_PROPERTY(QString cacheInfo READ cacheInfo NOTIFY downloadsChanged)
+    Q_PROPERTY(QVariantMap storageBreakdown READ storageBreakdown NOTIFY downloadsChanged)
+    Q_PROPERTY(QVariantList audioDevices READ audioDevices NOTIFY audioOutputsChanged)
+    Q_PROPERTY(QString currentAudioDevice READ currentAudioDevice NOTIFY audioOutputsChanged)
+    Q_PROPERTY(QString currentAudioOutputName READ currentAudioOutputName NOTIFY audioOutputsChanged)
+    Q_PROPERTY(bool supportsAudioEffects READ supportsAudioEffects CONSTANT)
+    Q_PROPERTY(double playbackSpeed READ playbackSpeed NOTIFY playerChanged)
+    Q_PROPERTY(int sleepTimerRemaining READ sleepTimerRemaining NOTIFY sleepTimerChanged)
+    Q_PROPERTY(bool sleepAfterTrack READ sleepAfterTrack NOTIFY sleepTimerChanged)
     Q_PROPERTY(QString dataDir READ dataDir CONSTANT)
     Q_PROPERTY(QVariantList remoteYoutube READ remoteYoutube NOTIFY remoteChanged)
     Q_PROPERTY(QVariantList remoteSpotify READ remoteSpotify NOTIFY remoteChanged)
@@ -180,6 +188,14 @@ public:
     bool hasJsRuntime() const { return m_yt->hasJsRuntime(); }
     QString jsRuntimeName() const { return m_yt->jsRuntimeName(); }
     QString cacheInfo() const;
+    QVariantMap storageBreakdown() const { return m_storageBreakdown; }
+    QVariantList audioDevices() const;
+    QString currentAudioDevice() const;
+    QString currentAudioOutputName() const;
+    bool supportsAudioEffects() const;
+    double playbackSpeed() const { return m_player ? m_player->playbackSpeed() : 1.0; }
+    int sleepTimerRemaining() const { return m_sleepRemainingSecs; }
+    bool sleepAfterTrack() const { return m_player && m_player->pauseAfterCurrent(); }
     QString dataDir() const { return m_paths.data; }
     QVariantList remoteYoutube() const { return m_remoteYoutube; }
     QVariantList remoteSpotify() const { return m_remoteSpotify; }
@@ -217,6 +233,13 @@ public:
     Q_INVOKABLE void seek(double pos);
     Q_INVOKABLE void seekRelative(double delta) { seek(m_player->position() + delta); }
     Q_INVOKABLE void setVolume(double v) { m_player->setVolume(v); }
+    Q_INVOKABLE void selectAudioDevice(const QString &deviceId);
+    Q_INVOKABLE void refreshAudioOutputs();
+    Q_INVOKABLE void openAudioOutputPicker();
+    Q_INVOKABLE void setPlaybackSpeed(double speed);
+    Q_INVOKABLE void setSleepTimer(int minutes);
+    Q_INVOKABLE void refreshStorageStats();
+    Q_INVOKABLE void cleanupStorage(bool clearUnpinnedCache);
     Q_INVOKABLE void toggleShuffle();
     Q_INVOKABLE void cycleRepeat();
     // MPRIS : sans effet pendant un Jam (comme les boutons de l'interface).
@@ -310,6 +333,8 @@ signals:
     void positionChanged();
     void seeked();  // saut dans le morceau (pour MPRIS)
     void downloadsChanged();
+    void audioOutputsChanged();
+    void sleepTimerChanged();
     void accountsChanged();
     void remoteChanged();
     void lyricsChanged();
@@ -327,7 +352,8 @@ private:
     TrackModel *model(const QString &list);
     void refreshPlaylists();
     void refreshRecent();
-    void enrichPlaylist(Playlist &p) const;
+    void enrichPlaylist(Playlist &p, const QList<QPair<QString, QString>> &sources) const;
+    void updatePositionTimer();
     QString resolveCoverUrl(const QString &ytId, const QString &thumbnail) const;
     void updateCoverAccent();
     void refreshJobs();
@@ -398,5 +424,7 @@ private:
     int m_statsDays = 30;
     QVariantMap m_stats;
     QVariantList m_statsArtists;
-    QTimer m_positionTimer, m_refreshTimer, m_styleRefreshTimer;
+    QVariantMap m_storageBreakdown;
+    int m_sleepRemainingSecs = 0;
+    QTimer m_positionTimer, m_refreshTimer, m_styleRefreshTimer, m_sleepTimer;
 };

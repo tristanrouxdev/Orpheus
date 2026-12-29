@@ -2,6 +2,7 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSet>
@@ -12,6 +13,9 @@
 #include <QSqlQuery>
 
 #include "Matcher.h"
+#ifdef Q_OS_IOS
+#include "IosBridge.h"
+#endif
 
 static const char *kConn = "orpheus";
 static const char *kCacheName = "Cache local";
@@ -103,6 +107,9 @@ Track trackFromQuery(const QSqlQuery &q)
 
 const char *kSchema[] = {
     "PRAGMA journal_mode = WAL",
+    "PRAGMA synchronous = NORMAL",
+    "PRAGMA temp_store = MEMORY",
+    "PRAGMA cache_size = -16000",
     "PRAGMA foreign_keys = ON",
     "CREATE TABLE IF NOT EXISTS tracks ("
     " id INTEGER PRIMARY KEY, yt_id TEXT NOT NULL UNIQUE, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '',"
@@ -112,6 +119,9 @@ const char *kSchema[] = {
     "CREATE INDEX IF NOT EXISTS tracks_spotify ON tracks(spotify_id)",
     "CREATE INDEX IF NOT EXISTS tracks_match_key ON tracks(match_key)",
     "CREATE INDEX IF NOT EXISTS tracks_state ON tracks(state)",
+    "CREATE INDEX IF NOT EXISTS tracks_last_played ON tracks(last_played)",
+    "CREATE INDEX IF NOT EXISTS tracks_added_at ON tracks(added_at)",
+    "CREATE INDEX IF NOT EXISTS tracks_file_path ON tracks(file_path)",
     "CREATE TABLE IF NOT EXISTS playlists ("
     " id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, source_ref TEXT, created_at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS playlist_tracks ("
@@ -119,6 +129,7 @@ const char *kSchema[] = {
     " track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,"
     " position INTEGER NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY (playlist_id, track_id))",
     "CREATE INDEX IF NOT EXISTS playlist_tracks_track ON playlist_tracks(track_id)",
+    "CREATE INDEX IF NOT EXISTS playlist_tracks_pl_pos ON playlist_tracks(playlist_id, position)",
     "CREATE TABLE IF NOT EXISTS match_cache (key TEXT PRIMARY KEY, yt_id TEXT NOT NULL, created_at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS import_jobs ("
@@ -132,6 +143,7 @@ const char *kSchema[] = {
     " id INTEGER PRIMARY KEY, track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,"
     " played_at INTEGER NOT NULL, listened REAL NOT NULL)",
     "CREATE INDEX IF NOT EXISTS plays_time ON plays(played_at)",
+    "CREATE INDEX IF NOT EXISTS plays_track_time ON plays(track_id, played_at)",
     "CREATE TABLE IF NOT EXISTS track_styles ("
     " track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,"
     " style TEXT NOT NULL,"
@@ -159,6 +171,65 @@ const char *kSchema[] = {
     " created_at INTEGER NOT NULL)",
 };
 
+#ifdef Q_OS_IOS
+bool isSensitiveSetting(const QString &key)
+{
+    return key == QLatin1String("spotify_sp_dc")
+           || key == QLatin1String("spotify_access_token")
+           || key == QLatin1String("spotify_refresh_token");
+}
+#endif
+
+void restrictDbPermissions(const QString &path)
+{
+#ifdef Q_OS_UNIX
+    const auto perms = QFile::ReadOwner | QFile::WriteOwner;
+    for (const QString &p : {path, path + QStringLiteral("-wal"), path + QStringLiteral("-shm")}) {
+        if (QFile::exists(p))
+            QFile::setPermissions(p, perms);
+    }
+#else
+    Q_UNUSED(path);
+#endif
+}
+
+Playlist playlistFromRow(const QSqlQuery &q)
+{
+    Playlist p;
+    p.id = q.value(0).toLongLong();
+    p.name = q.value(1).toString();
+    p.kind = q.value(2).toString();
+    p.sourceRef = q.value(3).toString();
+    p.createdAt = q.value(4).toLongLong();
+    p.trackCount = q.value(5).toInt();
+    p.readyCount = q.value(6).toInt();
+    p.totalDuration = q.value(7).toDouble();
+    p.diskSize = q.value(8).toLongLong();
+    p.folder = q.value(9).toString();
+    p.collabRelay = q.value(10).toString();
+    p.collabId = q.value(11).toString();
+    p.collabVersion = q.value(12).toLongLong();
+    const QByteArray membersRaw = q.value(13).toString().toUtf8();
+    if (!membersRaw.isEmpty()) {
+        const QJsonArray arr = QJsonDocument::fromJson(membersRaw).array();
+        for (const QJsonValue &v : arr) {
+            const QString name = v.toString().trimmed();
+            if (!name.isEmpty())
+                p.collabMembers.append(name);
+        }
+    }
+    return p;
+}
+
+const char *kPlaylistSelect =
+    "SELECT p.id, p.name, p.kind, p.source_ref, p.created_at, COUNT(t.id), "
+    " COALESCE(SUM(t.state = 'ready'), 0), COALESCE(SUM(t.duration), 0), "
+    " COALESCE(SUM(CASE WHEN t.state = 'ready' THEN t.file_size END), 0), p.folder, "
+    " cp.relay_url, cp.collab_id, cp.version, cp.members_json "
+    "FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id "
+    "LEFT JOIN tracks t ON t.id = pt.track_id "
+    "LEFT JOIN collab_playlists cp ON cp.playlist_id = p.id ";
+
 }  // namespace
 
 QSqlDatabase Database::db() const
@@ -170,6 +241,7 @@ bool Database::open(const QString &path, QString *error)
 {
     QSqlDatabase d = QSqlDatabase::contains(kConn) ? QSqlDatabase::database(kConn)
                                                    : QSqlDatabase::addDatabase("QSQLITE", kConn);
+    m_path = path;
     d.setDatabaseName(path);
     d.setConnectOptions("QSQLITE_BUSY_TIMEOUT=5000");
     if (!d.open()) {
@@ -179,14 +251,35 @@ bool Database::open(const QString &path, QString *error)
     }
     for (const char *sql : kSchema)
         exec(d, sql);
+    restrictDbPermissions(m_path);
     // Un téléchargement interrompu par un arrêt brutal sera relancé ; les échecs aussi
     // (souvent des refus temporaires de YouTube).
     exec(d, "UPDATE tracks SET state = 'queued', error = NULL WHERE state IN ('downloading', 'failed')");
     exec(d, "UPDATE import_jobs SET status = 'interrupted', message = 'Interrompu (application fermée)' "
             "WHERE status IN ('running', 'pending')");
     m_settings.clear();
-    for (QSqlQuery st = exec(d, "SELECT key, value FROM settings"); st.next();)
-        m_settings.insert(st.value(0).toString(), st.value(1).toString());
+    for (QSqlQuery st = exec(d, "SELECT key, value FROM settings"); st.next();) {
+        const QString k = st.value(0).toString();
+        const QString v = st.value(1).toString();
+#ifdef Q_OS_IOS
+        if (isSensitiveSetting(k)) {
+            if (!v.isEmpty() && IosBridge::keychainSet(k, v))
+                exec(d, "DELETE FROM settings WHERE key = ?", {k});
+            m_settings.insert(k, v);
+            continue;
+        }
+#endif
+        m_settings.insert(k, v);
+    }
+#ifdef Q_OS_IOS
+    for (const QString &k : {QStringLiteral("spotify_sp_dc"), QStringLiteral("spotify_access_token"),
+                             QStringLiteral("spotify_refresh_token")}) {
+        if (!m_settings.contains(k)) {
+            if (const QString v = IosBridge::keychainGet(k); !v.isEmpty())
+                m_settings.insert(k, v);
+        }
+    }
+#endif
     // Ordre des playlists choisi par l'utilisateur (ajouté en 1.0.2) ; les playlists
     // existantes gardent leur ordre d'origine (« Cache local », puis ordre alphabétique).
     // Dossier choisi pour les fichiers d'une playlist (1.2.0 ; vide = bibliothèque d'Orpheus).
@@ -241,6 +334,14 @@ void Database::setSetting(const QString &key, const QString &value)
     if (const auto it = m_settings.constFind(key); it != m_settings.cend() && *it == value)
         return;
     m_settings.insert(key, value);
+#ifdef Q_OS_IOS
+    if (isSensitiveSetting(key)) {
+        if (IosBridge::keychainSet(key, value)) {
+            exec(db(), "DELETE FROM settings WHERE key = ?", {key});
+            return;
+        }
+    }
+#endif
     exec(db(), "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
          {key, value});
 }
@@ -249,6 +350,10 @@ void Database::removeSetting(const QString &key)
 {
     if (!m_settings.remove(key))
         return;
+#ifdef Q_OS_IOS
+    if (isSensitiveSetting(key))
+        IosBridge::keychainRemove(key);
+#endif
     exec(db(), "DELETE FROM settings WHERE key = ?", {key});
 }
 
@@ -637,55 +742,60 @@ bool Database::isPinned(qint64 trackId) const
     return q.next() && q.value(0).toBool();
 }
 
+QSet<QString> Database::allTrackedFilePaths() const
+{
+    QSet<QString> out;
+    QSqlQuery q = exec(db(), "SELECT file_path FROM tracks WHERE file_path IS NOT NULL AND file_path != ''");
+    while (q.next())
+        out.insert(QDir::cleanPath(q.value(0).toString()));
+    return out;
+}
+
+QSet<QString> Database::allTrackYtIds() const
+{
+    QSet<QString> out;
+    QSqlQuery q = exec(db(), "SELECT yt_id FROM tracks WHERE yt_id IS NOT NULL AND yt_id != ''");
+    while (q.next())
+        out.insert(q.value(0).toString());
+    return out;
+}
+
+void Database::maintenance(bool vacuum)
+{
+    const qint64 now = nowSecs();
+    QSqlDatabase d = db();
+    exec(d, "DELETE FROM match_cache WHERE created_at < ?", {now - 90 * 86400});
+    exec(d, "DELETE FROM import_jobs WHERE status NOT IN ('running', 'pending') AND created_at < ?",
+         {now - 30 * 86400});
+    exec(d, "PRAGMA optimize");
+    exec(d, "PRAGMA wal_checkpoint(TRUNCATE)");
+    if (vacuum) {
+        exec(d, "VACUUM");
+        exec(d, "PRAGMA wal_checkpoint(TRUNCATE)");
+    }
+    restrictDbPermissions(m_path);
+}
+
 // ---------- Playlists ----------
 
 QList<Playlist> Database::playlists() const
 {
     QSqlQuery q = exec(db(),
-                       "SELECT p.id, p.name, p.kind, p.source_ref, p.created_at, COUNT(t.id), "
-                       " COALESCE(SUM(t.state = 'ready'), 0), COALESCE(SUM(t.duration), 0), "
-                       " COALESCE(SUM(CASE WHEN t.state = 'ready' THEN t.file_size END), 0), p.folder, "
-                       " cp.relay_url, cp.collab_id, cp.version, cp.members_json "
-                       "FROM playlists p LEFT JOIN playlist_tracks pt ON pt.playlist_id = p.id "
-                       "LEFT JOIN tracks t ON t.id = pt.track_id "
-                       "LEFT JOIN collab_playlists cp ON cp.playlist_id = p.id "
-                       "GROUP BY p.id ORDER BY p.sort_order, p.name COLLATE NOCASE");
+                       QString::fromLatin1(kPlaylistSelect)
+                           + QStringLiteral("GROUP BY p.id ORDER BY p.sort_order, p.name COLLATE NOCASE"));
     QList<Playlist> out;
-    while (q.next()) {
-        Playlist p;
-        p.id = q.value(0).toLongLong();
-        p.name = q.value(1).toString();
-        p.kind = q.value(2).toString();
-        p.sourceRef = q.value(3).toString();
-        p.createdAt = q.value(4).toLongLong();
-        p.trackCount = q.value(5).toInt();
-        p.readyCount = q.value(6).toInt();
-        p.totalDuration = q.value(7).toDouble();
-        p.diskSize = q.value(8).toLongLong();
-        p.folder = q.value(9).toString();
-        p.collabRelay = q.value(10).toString();
-        p.collabId = q.value(11).toString();
-        p.collabVersion = q.value(12).toLongLong();
-        const QByteArray membersRaw = q.value(13).toString().toUtf8();
-        if (!membersRaw.isEmpty()) {
-            const QJsonArray arr = QJsonDocument::fromJson(membersRaw).array();
-            for (const QJsonValue &v : arr) {
-                const QString name = v.toString().trimmed();
-                if (!name.isEmpty())
-                    p.collabMembers.append(name);
-            }
-        }
-        out.append(p);
-    }
+    while (q.next())
+        out.append(playlistFromRow(q));
     return out;
 }
 
 std::optional<Playlist> Database::playlist(qint64 id) const
 {
-    for (const Playlist &p : playlists())
-        if (p.id == id)
-            return p;
-    return std::nullopt;
+    if (id <= 0)
+        return std::nullopt;
+    QSqlQuery q = exec(db(), QString::fromLatin1(kPlaylistSelect) + QStringLiteral("WHERE p.id = ? GROUP BY p.id"),
+                       {id});
+    return q.next() ? std::optional(playlistFromRow(q)) : std::nullopt;
 }
 
 QList<QPair<QString, QString>> Database::playlistCoverSources(qint64 playlistId, int limit) const
@@ -699,9 +809,9 @@ QList<QPair<QString, QString>> Database::playlistCoverSources(qint64 playlistId,
     QSqlQuery q = exec(db(),
                        QStringLiteral("SELECT t.yt_id, COALESCE(t.thumbnail, '') FROM playlist_tracks pt "
                                       "JOIN tracks t ON t.id = pt.track_id WHERE pt.playlist_id = ? "
-                                      "ORDER BY %1")
+                                      "ORDER BY %1 LIMIT ?")
                            .arg(order),
-                       {playlistId});
+                       {playlistId, limit * 4});
     QSet<QString> seen;
     while (q.next() && out.size() < limit) {
         const QString ytId = q.value(0).toString();
@@ -713,6 +823,61 @@ QList<QPair<QString, QString>> Database::playlistCoverSources(qint64 playlistId,
         out.append({ytId, thumb});
     }
     return out;
+}
+
+QHash<qint64, QList<QPair<QString, QString>>> Database::allPlaylistCoverSources(int limitPerPlaylist) const
+{
+    QHash<qint64, QList<QPair<QString, QString>>> out;
+    if (limitPerPlaylist <= 0)
+        return out;
+    // Une seule passe SQL pour toutes les playlists normales (hors cache).
+    QHash<qint64, QSet<QString>> seenByPlaylist;
+    QSqlQuery q = exec(
+        db(),
+        QStringLiteral("SELECT playlist_id, yt_id, thumb FROM ("
+                       " SELECT pt.playlist_id AS playlist_id, t.yt_id AS yt_id, COALESCE(t.thumbnail, '') AS thumb, "
+                       " ROW_NUMBER() OVER (PARTITION BY pt.playlist_id ORDER BY pt.position ASC) AS rn "
+                       " FROM playlist_tracks pt JOIN tracks t ON t.id = pt.track_id "
+                       " WHERE pt.playlist_id != ? "
+                       ") WHERE rn <= ? ORDER BY playlist_id, rn"),
+        {m_cachePlaylist, limitPerPlaylist * 4});
+    while (q.next()) {
+        const qint64 pid = q.value(0).toLongLong();
+        auto &list = out[pid];
+        if (list.size() >= limitPerPlaylist)
+            continue;
+        const QString ytId = q.value(1).toString();
+        const QString thumb = q.value(2).toString();
+        const QString key = ytId.isEmpty() ? thumb : ytId;
+        if (key.isEmpty() || seenByPlaylist[pid].contains(key))
+            continue;
+        seenByPlaylist[pid].insert(key);
+        list.append({ytId, thumb});
+    }
+    if (m_cachePlaylist > 0)
+        out.insert(m_cachePlaylist, playlistCoverSources(m_cachePlaylist, limitPerPlaylist));
+    return out;
+}
+
+QPair<QSet<qint64>, QSet<QString>> Database::playlistTrackMarks(qint64 playlistId) const
+{
+    QSet<qint64> ids;
+    QSet<QString> keys;
+    if (playlistId <= 0)
+        return {ids, keys};
+    QSqlQuery q = exec(db(),
+                       "SELECT t.id, COALESCE(t.match_key, ''), t.artist, t.title FROM playlist_tracks pt "
+                       "JOIN tracks t ON t.id = pt.track_id WHERE pt.playlist_id = ?",
+                       {playlistId});
+    while (q.next()) {
+        ids.insert(q.value(0).toLongLong());
+        QString k = q.value(1).toString();
+        if (k.isEmpty())
+            k = Matcher::matchKey(q.value(2).toString(), q.value(3).toString());
+        if (!k.isEmpty())
+            keys.insert(k);
+    }
+    return {ids, keys};
 }
 
 qint64 Database::createPlaylist(const QString &name, const QString &kind, const QString &sourceRef)

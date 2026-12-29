@@ -1,6 +1,9 @@
 #include "IosBridge.h"
 
+#import <AVFoundation/AVFoundation.h>
+#import <AVKit/AVKit.h>
 #import <Foundation/Foundation.h>
+#import <Security/Security.h>
 #import <UIKit/UIKit.h>
 #import <WebKit/WebKit.h>
 
@@ -224,6 +227,130 @@ void shareText(const QString &title, const QString &text)
         }
         [presenter presentViewController:activity animated:YES completion:nil];
     });
+}
+
+void configureAudioSession(bool activate)
+{
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    NSError *err = nil;
+    [session setCategory:AVAudioSessionCategoryPlayback
+                    mode:AVAudioSessionModeDefault
+                 options:0
+                   error:&err];
+    if (err)
+        NSLog(@"Orpheus AVAudioSession setCategory error: %@", err.localizedDescription);
+    // Garantit que le son n'est jamais forcé sur le haut-parleur interne quand un casque/BT est branché.
+    err = nil;
+    [session overrideOutputAudioPort:AVAudioSessionPortOverrideNone error:&err];
+    if (activate) {
+        err = nil;
+        [session setActive:YES error:&err];
+        if (err)
+            NSLog(@"Orpheus AVAudioSession setActive error: %@", err.localizedDescription);
+    }
+}
+
+QString currentAudioOutputName()
+{
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    AVAudioSessionPortDescription *out = session.currentRoute.outputs.firstObject;
+    if (!out)
+        return QStringLiteral("Haut-parleur iPhone");
+    if ([out.portType isEqualToString:AVAudioSessionPortBuiltInSpeaker])
+        return QStringLiteral("Haut-parleur iPhone");
+    if ([out.portType isEqualToString:AVAudioSessionPortHeadphones]) {
+        const QString name = fromNSString(out.portName).trimmed();
+        return name.isEmpty() ? QStringLiteral("Casque filaire") : name;
+    }
+    const QString name = fromNSString(out.portName).trimmed();
+    return name.isEmpty() ? QStringLiteral("Sortie audio") : name;
+}
+
+void showAudioOutputPicker()
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        configureAudioSession(false);
+        UIViewController *presenter = topViewController();
+        if (!presenter || !presenter.view)
+            return;
+        AVRoutePickerView *picker = [[AVRoutePickerView alloc] initWithFrame:CGRectMake(0, 0, 1, 1)];
+        picker.alpha = 0.01;
+        picker.prioritizesVideoDevices = NO;
+        [presenter.view addSubview:picker];
+        for (UIView *sub in picker.subviews) {
+            if ([sub isKindOfClass:[UIButton class]]) {
+                [(UIButton *)sub sendActionsForControlEvents:UIControlEventTouchUpInside];
+                break;
+            }
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+                           [picker removeFromSuperview];
+                       });
+    });
+}
+
+namespace {
+
+NSString *const kKeychainService = @"io.github.killex8569.orpheus";
+
+NSMutableDictionary *keychainQuery(const QString &key)
+{
+    return [@{
+        (__bridge id)kSecClass : (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService : kKeychainService,
+        (__bridge id)kSecAttrAccount : toNSString(key),
+    } mutableCopy];
+}
+
+}  // namespace
+
+QString keychainGet(const QString &key)
+{
+    if (key.isEmpty())
+        return {};
+    NSMutableDictionary *query = keychainQuery(key);
+    query[(__bridge id)kSecReturnData] = @YES;
+    query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
+    CFTypeRef result = nullptr;
+    const OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
+    if (status != errSecSuccess || !result)
+        return {};
+    NSData *data = (__bridge_transfer NSData *)result;
+    NSString *str = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    return fromNSString(str);
+}
+
+bool keychainSet(const QString &key, const QString &value)
+{
+    if (key.isEmpty())
+        return false;
+    NSData *data = [toNSString(value) dataUsingEncoding:NSUTF8StringEncoding];
+    if (!data)
+        return false;
+    NSMutableDictionary *query = keychainQuery(key);
+    SecItemDelete((__bridge CFDictionaryRef)query);
+    query[(__bridge id)kSecValueData] = data;
+    query[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
+    return SecItemAdd((__bridge CFDictionaryRef)query, nullptr) == errSecSuccess;
+}
+
+void keychainRemove(const QString &key)
+{
+    if (key.isEmpty())
+        return;
+    SecItemDelete((__bridge CFDictionaryRef)keychainQuery(key));
+}
+
+void excludeFromBackup(const QString &path)
+{
+    if (path.isEmpty())
+        return;
+    NSURL *url = [NSURL fileURLWithPath:toNSString(path) isDirectory:YES];
+    NSError *err = nil;
+    [url setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:&err];
+    if (err)
+        NSLog(@"Orpheus excludeFromBackup error: %@", err.localizedDescription);
 }
 
 }  // namespace IosBridge

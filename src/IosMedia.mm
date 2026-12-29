@@ -16,6 +16,7 @@
 #include <algorithm>
 
 #include "Backend.h"
+#include "IosBridge.h"
 
 namespace {
 
@@ -32,15 +33,7 @@ NSString *toNSString(const QString &s)
 
 void activateAudioSession()
 {
-    AVAudioSession *session = [AVAudioSession sharedInstance];
-    NSError *err = nil;
-    [session setCategory:AVAudioSessionCategoryPlayback error:&err];
-    if (err)
-        NSLog(@"Orpheus AVAudioSession setCategory error: %@", err.localizedDescription);
-    err = nil;
-    [session setActive:YES error:&err];
-    if (err)
-        NSLog(@"Orpheus AVAudioSession setActive error: %@", err.localizedDescription);
+    IosBridge::configureAudioSession(true);
 }
 
 void applyNowPlaying(const QString &title, const QString &artist, const QString &cover,
@@ -274,14 +267,17 @@ void setupAudioSessionObservers()
                 usingBlock:^(NSNotification *note) {
                     const NSUInteger reason =
                         [note.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue];
-                    if (reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable) {
-                        QMetaObject::invokeMethod(
-                            qApp, [] {
-                                if (g_backend && g_backend->hasTrack() && !g_backend->paused())
-                                    g_backend->togglePlay();
-                            },
-                            Qt::QueuedConnection);
-                    }
+                    QMetaObject::invokeMethod(
+                        qApp, [reason] {
+                            if (!g_backend)
+                                return;
+                            if (reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable
+                                && g_backend->hasTrack() && !g_backend->paused()) {
+                                g_backend->togglePlay();
+                            }
+                            g_backend->refreshAudioOutputs();
+                        },
+                        Qt::QueuedConnection);
                 }];
 }
 

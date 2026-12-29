@@ -15,6 +15,7 @@
 #include <functional>
 
 #include "AudioEngine.h"
+#include "IosBridge.h"
 
 namespace {
 
@@ -40,11 +41,13 @@ QString fromNSString(NSString *s)
     std::function<void(double)> onDuration;
     std::function<void(bool)> onPaused;
     std::function<void(bool, QString)> onFinished;
+    std::function<void(NSUInteger)> onRouteChange;
 }
 @property (nonatomic, strong) AVPlayer *player;
 @property (nonatomic, strong) AVPlayerItem *currentItem;
 @property (nonatomic, assign) BOOL observingPlayer;
 @property (nonatomic, assign) BOOL observingItem;
+@property (nonatomic, assign) BOOL observingRoute;
 
 - (void)attachPlayer:(AVPlayer *)player;
 - (void)attachItem:(AVPlayerItem *)item;
@@ -59,6 +62,13 @@ QString fromNSString(NSString *s)
     if (self.observingPlayer && self.player) {
         [self.player removeObserver:self forKeyPath:@"timeControlStatus" context:kPlayerTimeControlCtx];
         self.observingPlayer = NO;
+    }
+    if (!self.observingRoute) {
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(handleRouteChange:)
+                                                     name:AVAudioSessionRouteChangeNotification
+                                                   object:nil];
+        self.observingRoute = YES;
     }
     self.player = player;
     if (player) {
@@ -116,6 +126,12 @@ QString fromNSString(NSString *s)
 - (void)detachAll
 {
     [self detachItem];
+    if (self.observingRoute) {
+        [[NSNotificationCenter defaultCenter] removeObserver:self
+                                                        name:AVAudioSessionRouteChangeNotification
+                                                      object:nil];
+        self.observingRoute = NO;
+    }
     if (self.observingPlayer && self.player) {
         [self.player removeObserver:self forKeyPath:@"timeControlStatus" context:kPlayerTimeControlCtx];
         self.observingPlayer = NO;
@@ -125,6 +141,7 @@ QString fromNSString(NSString *s)
     onDuration = {};
     onPaused = {};
     onFinished = {};
+    onRouteChange = {};
 }
 
 - (void)dealloc
@@ -191,6 +208,13 @@ QString fromNSString(NSString *s)
         onFinished(true, msg.isEmpty() ? QStringLiteral("erreur de lecture") : msg);
 }
 
+- (void)handleRouteChange:(NSNotification *)note
+{
+    const NSUInteger reason = [note.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue];
+    if (onRouteChange)
+        onRouteChange(reason);
+}
+
 @end
 
 namespace {
@@ -241,6 +265,20 @@ public:
                 },
                 Qt::QueuedConnection);
         };
+        m_observer->onRouteChange = [guard](NSUInteger reason) {
+            QMetaObject::invokeMethod(
+                qApp, [guard, reason] {
+                    if (!guard)
+                        return;
+                    if (reason == AVAudioSessionRouteChangeReasonNewDeviceAvailable
+                        || reason == AVAudioSessionRouteChangeReasonCategoryChange
+                        || reason == AVAudioSessionRouteChangeReasonOverride) {
+                        IosBridge::configureAudioSession(false);
+                    }
+                    emit guard->audioDevicesChanged();
+                },
+                Qt::QueuedConnection);
+        };
         [m_observer attachPlayer:m_player];
     }
 
@@ -286,6 +324,8 @@ public:
         }
         if (!item)
             return false;
+        item.audioTimePitchAlgorithm = AVAudioTimePitchAlgorithmSpectral;
+        item.preferredForwardBufferDuration = 15.0;
 
         m_active = false;
         m_started = false;
@@ -298,6 +338,7 @@ public:
             [m_player pause];
             emit pausedChanged(true);
         } else {
+            IosBridge::configureAudioSession(true);
             m_player.rate = float(m_speed);
             emit pausedChanged(false);
         }
@@ -317,10 +358,12 @@ public:
     void setPaused(bool paused) override
     {
         m_desiredPaused = paused;
-        if (paused)
+        if (paused) {
             [m_player pause];
-        else
+        } else {
+            IosBridge::configureAudioSession(true);
             m_player.rate = float(m_speed);
+        }
     }
 
     void togglePause() override
@@ -356,6 +399,15 @@ public:
         const double secs = CMTimeGetSeconds(t);
         return (std::isfinite(secs) && secs > 0.0) ? secs : 0.0;
     }
+
+    QList<AudioDevice> audioDevices() const override
+    {
+        return {{QStringLiteral("auto"), IosBridge::currentAudioOutputName(), true}};
+    }
+
+    QString currentAudioDevice() const override { return QStringLiteral("auto"); }
+    QString currentAudioDeviceName() const override { return IosBridge::currentAudioOutputName(); }
+    void refreshAudioDevices() override { emit audioDevicesChanged(); }
 
 private:
     AVPlayer *m_player = nil;

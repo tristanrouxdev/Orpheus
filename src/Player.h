@@ -5,11 +5,10 @@
 #include <QSet>
 #include <QTimer>
 
+#include "AudioEngine.h"
 #include "Database.h"
 #include "Downloader.h"
 #include "YtDlp.h"
-
-class AudioEngine;
 
 // Lecteur audio (moteur : libmpv sur ordinateur, Qt Multimedia sous Android).
 // Stratégie de chargement d'un morceau :
@@ -68,14 +67,31 @@ public:
     void setPaused(bool paused);
     // Vitesse de lecture (légers ajustements pour rattraper un décalage).
     void setSpeed(double speed);
+    // Vitesse choisie par l'utilisateur (hors Jam, 0.5x à 2.0x).
+    double playbackSpeed() const { return m_speed; }
+    void setPlaybackSpeed(double speed);
+    // Pause automatique à la fin du morceau en cours (minuteur de veille).
+    bool pauseAfterCurrent() const { return m_pauseAfterCurrent; }
+    void setPauseAfterCurrent(bool on);
     void stop();
     // Remplace la file sans recharger le morceau en cours s'il ne change pas.
     void syncQueue(const QList<Track> &tracks, int index);
+
+    // Sorties audio et effets sonores à chaud.
+    QList<AudioDevice> audioDevices() const;
+    QString currentAudioDevice() const;
+    QString currentAudioDeviceName() const;
+    void setAudioDevice(const QString &deviceId);
+    void refreshAudioOutputs();
+    void applyAudioSettings();
+    bool supportsAudioEffects() const;
 
 signals:
     void stateChanged();
     void trackChanged();
     void queueChanged();
+    void audioDevicesChanged();
+    void pauseAfterCurrentTriggered();
     void errorOccurred(const QString &message);
     // Morceau écouté à plus de 50 % : compté dans les statistiques.
     void playCounted(qint64 trackId);
@@ -124,6 +140,7 @@ private:
     QTimer m_streamFallback;
     QTimer m_volumeSave;
     bool m_external = false;
+    bool m_pauseAfterCurrent = false;
     double m_speed = 1.0;  // volume enregistré une fois le curseur relâché
     // Temps réellement écouté du morceau en cours (sauts et pauses exclus).
     QTimer m_listenTimer;

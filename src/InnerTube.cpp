@@ -275,18 +275,25 @@ InnerTube::AudioStream InnerTube::parsePlayerJson(const QByteArray &data, const 
 
     const QJsonObject streaming = root.value(QLatin1String("streamingData")).toObject();
     const QJsonArray adaptive = streaming.value(QLatin1String("adaptiveFormats")).toArray();
-    double bestBitrate = -1;
+    auto isSafeHttps = [](const QString &u) {
+        const QUrl parsed(u);
+        return parsed.isValid() && parsed.scheme().compare(QLatin1String("https"), Qt::CaseInsensitive) == 0
+               && !parsed.host().isEmpty();
+    };
+    double bestScore = -1;
     for (const QJsonValue &fv : adaptive) {
         const QJsonObject f = fv.toObject();
         const QString url = f.value(QLatin1String("url")).toString().trimmed();
         const QString mime = f.value(QLatin1String("mimeType")).toString().toLower();
-        if (url.isEmpty() || !mime.startsWith(QLatin1String("audio/mp4")))
+        if (url.isEmpty() || !isSafeHttps(url) || !mime.startsWith(QLatin1String("audio/mp4")))
             continue;
         double br = f.value(QLatin1String("averageBitrate")).toDouble();
         if (br <= 0)
             br = f.value(QLatin1String("bitrate")).toDouble();
-        if (br > bestBitrate) {
-            bestBitrate = br;
+        // Privilégie AAC-LC (mp4a.40.2) sur HE-AAC (mp4a.40.5) à débit comparable.
+        const double score = br + (mime.contains(QLatin1String("mp4a.40.2")) ? 20000.0 : 0.0);
+        if (score > bestScore) {
+            bestScore = score;
             out.url = url;
             out.codec = codecFromMime(mime);
             out.ext = QStringLiteral("m4a");
@@ -305,14 +312,13 @@ InnerTube::AudioStream InnerTube::parsePlayerJson(const QByteArray &data, const 
     // Repli 1 : format muxé video/mp4 (lisible nativement par AVFoundation).
     const QJsonArray muxed = streaming.value(QLatin1String("formats")).toArray();
     for (const QJsonValue &fv : muxed) {
-        const QJsonObject f = fv.toObject();
-        const QString url = f.value(QLatin1String("url")).toString().trimmed();
-        const QString mime = f.value(QLatin1String("mimeType")).toString().toLower();
-        if (url.isEmpty() || !mime.startsWith(QLatin1String("video/mp4")))
+        const QString url = fv.toObject().value(QLatin1String("url")).toString().trimmed();
+        const QString mime = fv.toObject().value(QLatin1String("mimeType")).toString().toLower();
+        if (url.isEmpty() || !isSafeHttps(url) || !mime.startsWith(QLatin1String("video/mp4")))
             continue;
-        double br = f.value(QLatin1String("bitrate")).toDouble();
-        if (br > bestBitrate) {
-            bestBitrate = br;
+        double br = fv.toObject().value(QLatin1String("bitrate")).toDouble();
+        if (br > bestScore) {
+            bestScore = br;
             out.url = url;
             out.codec = QStringLiteral("aac");
             out.ext = QStringLiteral("mp4");
@@ -325,7 +331,7 @@ InnerTube::AudioStream InnerTube::parsePlayerJson(const QByteArray &data, const 
 
     // Repli 2 : manifeste HLS (streaming uniquement sur iOS).
     const QString hls = streaming.value(QLatin1String("hlsManifestUrl")).toString().trimmed();
-    if (!hls.isEmpty()) {
+    if (!hls.isEmpty() && isSafeHttps(hls)) {
         out.url = hls;
         out.codec = QStringLiteral("aac");
         out.ext = QStringLiteral("m3u8");

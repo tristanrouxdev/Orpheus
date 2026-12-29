@@ -9,6 +9,7 @@
 
 #include <QTimer>
 
+#include "AudioPresets.h"
 #include "CollabService.h"
 #include "CoverColor.h"
 #include "Database.h"
@@ -1309,6 +1310,176 @@ private slots:
         QVERIFY(info.valid);
         QCOMPARE(info.version, QStringLiteral("1.3.7"));
         QVERIFY(info.apkUrl.endsWith(QLatin1String("Orpheus-ios-arm64.ipa")));
+    }
+
+    void audioPresetsFilterChain()
+    {
+        QCOMPARE(AudioPresets::normalizeEqPreset("BASS"), QStringLiteral("bass"));
+        QCOMPARE(AudioPresets::normalizeEqPreset("unknown"), QStringLiteral("flat"));
+        QVERIFY(AudioPresets::eqPresets().size() >= 6);
+        QVERIFY(AudioPresets::buildMpvFilterChain("flat", false).isEmpty());
+        const QString normOnly = AudioPresets::buildMpvFilterChain("flat", true);
+        QVERIFY(normOnly.contains("dynaudnorm"));
+        const QString bassNorm = AudioPresets::buildMpvFilterChain("bass", true);
+        QVERIFY(bassNorm.contains("equalizer=f=60"));
+        QVERIFY(bassNorm.contains("dynaudnorm"));
+        const QString night = AudioPresets::buildMpvFilterChain("night", false);
+        QVERIFY(night.contains("dynaudnorm"));
+    }
+
+    void coverColorCacheAndScaledRead()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString p = dir.path() + "/cover.png";
+        QImage img(128, 128, QImage::Format_RGB32);
+        img.fill(QColor(220, 40, 60));
+        QVERIFY(img.save(p));
+
+        clearCoverColorCache();
+        const QColor c1 = extractCoverAccentColorFromFile(p);
+        QVERIFY(c1.isValid());
+        const QColor c2 = extractCoverAccentColorFromFile(p);
+        QCOMPARE(c1, c2);
+        clearCoverColorCache();
+    }
+
+    void databaseOptimizationAndMaintenance()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Database db;
+        QString err;
+        QVERIFY2(db.open(dir.path() + "/opt.db", &err), qPrintable(err));
+
+        const qint64 pid1 = db.createPlaylist("P1", "user");
+        const qint64 pid2 = db.createPlaylist("P2", "user");
+        Track t1 = db.upsertTrack(input("aaaaaaaaaaa", "Artist A", "Song One"));
+        Track t2 = db.upsertTrack(input("bbbbbbbbbbb", "Artist B", "Song Two"));
+        db.addToPlaylist(pid1, t1.id);
+        db.addToPlaylist(pid1, t2.id);
+        db.addToPlaylist(pid2, t2.id);
+
+        const auto p1 = db.playlist(pid1);
+        QVERIFY(p1.has_value());
+        QCOMPARE(p1->name, QStringLiteral("P1"));
+        QCOMPARE(p1->trackCount, 2);
+        QVERIFY(!db.playlist(999999).has_value());
+
+        const auto allCovers = db.allPlaylistCoverSources(4);
+        QCOMPARE(allCovers.value(pid1).size(), 2);
+        QCOMPARE(allCovers.value(pid2).size(), 1);
+
+        const auto marks = db.playlistTrackMarks(pid1);
+        QVERIFY(marks.first.contains(t1.id));
+        QVERIFY(marks.first.contains(t2.id));
+        QVERIFY(marks.second.contains(matchKey("Artist A", "Song One")));
+
+        // Injecte un match_cache vieux de 100 jours et un job fini vieux de 40 jours.
+        const qint64 oldTs = nowSecs() - 100 * 86400;
+        const qint64 recentTs = nowSecs() - 86400;
+        {
+            QSqlDatabase sq = QSqlDatabase::database("orpheus");
+            QSqlQuery q(sq);
+            q.prepare("INSERT INTO match_cache(key, yt_id, created_at) VALUES (?, ?, ?)");
+            q.addBindValue("old:key"); q.addBindValue("aaaaaaaaaaa"); q.addBindValue(oldTs);
+            QVERIFY(q.exec());
+            q.addBindValue("new:key"); q.addBindValue("bbbbbbbbbbb"); q.addBindValue(recentTs);
+            QVERIFY(q.exec());
+            QVERIFY(q.exec(QStringLiteral("INSERT INTO import_jobs(source, name, status, created_at) VALUES ('yt', 'OldJob', 'done', %1)").arg(oldTs)));
+            QVERIFY(q.exec(QStringLiteral("INSERT INTO import_jobs(source, name, status, created_at) VALUES ('yt', 'NewJob', 'done', %1)").arg(recentTs)));
+        }
+        db.maintenance(true);
+        QSqlQuery check(QSqlDatabase::database("orpheus"));
+        QVERIFY(check.exec("SELECT COUNT(*) FROM match_cache"));
+        QVERIFY(check.next());
+        QCOMPARE(check.value(0).toInt(), 1);
+        QVERIFY(check.exec("SELECT COUNT(*) FROM import_jobs"));
+        QVERIFY(check.next());
+        QCOMPARE(check.value(0).toInt(), 1);
+        QCOMPARE(db.playlist(pid1)->trackCount, 2);
+    }
+
+    void securityHardeningChecks()
+    {
+        // Rejet des URLs de relais avec identifiants intégrés (userInfo).
+        QVERIFY(!CollabService::isValidRelayUrl("https://trusted.example@evil.example"));
+        QVERIFY(!CollabService::isValidRelayUrl("http://user:pass@127.0.0.1:8787"));
+
+        // Rejet des flux HTTP non sécurisés et préférence AAC-LC (mp4a.40.2) sur HE-AAC (mp4a.40.5).
+        const QByteArray mixedJson =
+            "{\"playabilityStatus\":{\"status\":\"OK\"},"
+            "\"videoDetails\":{\"title\":\"Sec\",\"author\":\"Art\",\"lengthSeconds\":\"180\"},"
+            "\"streamingData\":{\"adaptiveFormats\":["
+            "{\"itag\":140,\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\",\"averageBitrate\":250000,\"url\":\"http://insecure.example/a.m4a\"},"
+            "{\"itag\":139,\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.5\\\"\",\"averageBitrate\":128000,\"url\":\"https://cdn.example/he.m4a\"},"
+            "{\"itag\":140,\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\",\"averageBitrate\":120000,\"url\":\"https://cdn.example/lc.m4a\"}"
+            "]}}";
+        const auto s = InnerTube::parsePlayerJson(mixedJson, "UA");
+        QCOMPARE(s.url, QStringLiteral("https://cdn.example/lc.m4a"));
+
+        const QByteArray httpHlsJson =
+            "{\"playabilityStatus\":{\"status\":\"OK\"},"
+            "\"videoDetails\":{\"title\":\"Live\",\"author\":\"Band\",\"lengthSeconds\":\"0\"},"
+            "\"streamingData\":{\"hlsManifestUrl\":\"http://insecure.example/live.m3u8\"}}";
+        QVERIFY(InnerTube::parsePlayerJson(httpHlsJson, "UA").url.isEmpty());
+    }
+
+    void downloaderStorageCleanup()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Paths paths;
+        paths.data = dir.path();
+        paths.library = dir.path() + "/library";
+        paths.covers = dir.path() + "/covers";
+        paths.bin = dir.path() + "/bin";
+        paths.db = dir.path() + "/orpheus.db";
+        QVERIFY(QDir().mkpath(paths.library));
+        QVERIFY(QDir().mkpath(paths.covers));
+        QVERIFY(QDir().mkpath(paths.bin));
+
+        auto writeFile = [](const QString &path, int bytes) {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(QByteArray(bytes, 'x'));
+            f.close();
+        };
+
+        Database db;
+        QString err;
+        QVERIFY(db.open(paths.db, &err));
+        YtDlp yt(paths.bin);
+        Downloader dl(&db, &yt, paths);
+
+        const qint64 pid = db.createPlaylist("Pinned", "user");
+        Track valid = db.upsertTrack(input("vvvvvvvvvvv", "Valid", "Track"));
+        const QString validPath = paths.library + "/vvvvvvvvvvv.m4a";
+        const QString validCover = paths.covers + "/vvvvvvvvvvv.jpg";
+        writeFile(validPath, 8192);
+        writeFile(validCover, 2048);
+        db.setFile(valid.id, validPath, "aac", 128, 8192, 180);
+        db.addToPlaylist(pid, valid.id);
+
+        const QString partPath = paths.library + "/stale123456.m4a.part";
+        const QString orphanAudio = paths.library + "/orphan12345.m4a";
+        const QString orphanCover = paths.covers + "/orphan12345.jpg";
+        writeFile(partPath, 4096);
+        writeFile(orphanAudio, 6144);
+        writeFile(orphanCover, 1024);
+
+        const auto before = dl.storageStats();
+        QCOMPARE(before.audioCount, 1);
+        QCOMPARE(before.orphanCount, 3);
+        QCOMPARE(before.orphanBytes, qint64(4096 + 6144 + 1024));
+
+        const auto report = dl.cleanupStorage(false);
+        QCOMPARE(report.removedFiles, 3);
+        QVERIFY(QFileInfo::exists(validPath));
+        QVERIFY(QFileInfo::exists(validCover));
+        QVERIFY(!QFileInfo::exists(partPath));
+        QVERIFY(!QFileInfo::exists(orphanAudio));
+        QVERIFY(!QFileInfo::exists(orphanCover));
     }
 };
 

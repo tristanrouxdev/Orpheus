@@ -1,8 +1,8 @@
 #pragma once
 
 #include <QHash>
-
 #include <QList>
+#include <QSet>
 #include <QSqlDatabase>
 #include <QString>
 #include <QVariantMap>
@@ -143,11 +143,18 @@ public:
     QPair<qint64, int> cacheSize() const;
     QList<Track> evictionCandidates() const;
     bool isPinned(qint64 trackId) const;
+    QSet<QString> allTrackedFilePaths() const;
+    QSet<QString> allTrackYtIds() const;
+    QString databasePath() const { return m_path; }
+    // Entretien SQLite : purge match_cache > 90j et jobs finis > 30j, checkpoint WAL, optimize (+ VACUUM optionnel).
+    void maintenance(bool vacuum);
 
     // Playlists
     QList<Playlist> playlists() const;
     std::optional<Playlist> playlist(qint64 id) const;
     QList<QPair<QString, QString>> playlistCoverSources(qint64 playlistId, int limit = 4) const;
+    QHash<qint64, QList<QPair<QString, QString>>> allPlaylistCoverSources(int limitPerPlaylist = 4) const;
+    QPair<QSet<qint64>, QSet<QString>> playlistTrackMarks(qint64 playlistId) const;
     qint64 createPlaylist(const QString &name, const QString &kind, const QString &sourceRef = {});
     std::optional<qint64> playlistBySource(const QString &kind, const QString &sourceRef) const;
     void renamePlaylist(qint64 id, const QString &name);
@@ -201,6 +208,7 @@ public:
 private:
     QList<Track> queryTracks(const QString &sql, const QVariantList &binds = {}) const;
     QSqlDatabase db() const;
+    QString m_path;
     qint64 m_cachePlaylist = 0;
     quint64 m_layoutVersion = 1;
     // Copie en mémoire de la table settings : lue très souvent (à chaque morceau,

@@ -411,12 +411,32 @@ Item {
                 }
             }
 
-            // Barre utilitaire (Jam · Paroles · File d'attente)
+            // Barre utilitaire (Sortie audio · Jam · Veille/Vitesse · Paroles · File d'attente)
             RowLayout {
                 Layout.fillWidth: true
-                Layout.leftMargin: 24
-                Layout.rightMargin: 24
+                Layout.leftMargin: 20
+                Layout.rightMargin: 20
 
+                IconButton {
+                    iconName: "headphones"
+                    iconSize: 21
+                    color: {
+                        const name = (backend.currentAudioOutputName || "").toLowerCase()
+                        return (name !== "" && name.indexOf("haut-parleur") < 0 && name.indexOf("speaker") < 0)
+                               ? MobileTheme.accent : MobileTheme.text
+                    }
+                    implicitWidth: 44
+                    implicitHeight: 44
+                    onClicked: {
+                        if (OTheme.ios) {
+                            backend.openAudioOutputPicker()
+                        } else {
+                            backend.refreshAudioOutputs()
+                            outputSheet.show()
+                        }
+                    }
+                }
+                Item { Layout.fillWidth: true }
                 IconButton {
                     iconName: "devices"
                     iconSize: 21
@@ -424,6 +444,16 @@ Item {
                     implicitWidth: 44
                     implicitHeight: 44
                     onClicked: { root.close(); root.openJam() }
+                }
+                Item { Layout.fillWidth: true }
+                IconButton {
+                    iconName: "moon"
+                    iconSize: 20
+                    color: (backend.sleepTimerRemaining > 0 || backend.sleepAfterTrack || Math.abs(backend.playbackSpeed - 1.0) > 0.01)
+                           ? MobileTheme.accent : MobileTheme.text
+                    implicitWidth: 44
+                    implicitHeight: 44
+                    onClicked: timerSheet.show()
                 }
                 Item { Layout.fillWidth: true }
                 IconButton {
@@ -442,6 +472,29 @@ Item {
                     implicitWidth: 44
                     implicitHeight: 44
                     onClicked: { root.close(); root.openQueue() }
+                }
+            }
+
+            // Indicateur compact de la sortie audio active / minuteur
+            Text {
+                visible: backend.currentAudioOutputName !== "" || backend.sleepTimerRemaining > 0 || backend.sleepAfterTrack
+                Layout.fillWidth: true
+                Layout.leftMargin: 24
+                Layout.rightMargin: 24
+                Layout.topMargin: -10
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
+                color: "#CCFFFFFF"
+                font.pixelSize: 12
+                text: {
+                    const parts = []
+                    if (backend.currentAudioOutputName !== "")
+                        parts.push("Sortie : " + backend.currentAudioOutputName)
+                    if (backend.sleepAfterTrack)
+                        parts.push("Veille : fin du morceau")
+                    else if (backend.sleepTimerRemaining > 0)
+                        parts.push("Veille : " + Math.ceil(backend.sleepTimerRemaining / 60) + " min")
+                    return parts.join(" · ")
                 }
             }
 
@@ -556,6 +609,130 @@ Item {
                         font.pixelSize: 14
                         wrapMode: Text.WordWrap
                         Layout.fillWidth: true
+                    }
+                }
+            }
+        }
+    }
+
+    // Feuille de sélection de sortie audio (Android)
+    MobileBottomSheet {
+        id: outputSheet
+        z: 10
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Text {
+                text: "Sortie audio"
+                color: MobileTheme.text
+                font.pixelSize: 18
+                font.weight: Font.Bold
+                Layout.leftMargin: 20
+                Layout.rightMargin: 20
+                Layout.bottomMargin: 4
+            }
+            Repeater {
+                model: backend.audioDevices
+                delegate: ItemDelegate {
+                    required property var modelData
+                    readonly property bool selected: backend.currentAudioDevice === modelData.id
+                    Layout.fillWidth: true
+                    implicitHeight: 52
+                    onClicked: {
+                        backend.selectAudioDevice(modelData.id)
+                        outputSheet.close()
+                    }
+                    background: Rectangle { color: parent.down ? "#1AFFFFFF" : "transparent" }
+                    contentItem: RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 20
+                        anchors.rightMargin: 20
+                        spacing: 12
+                        Icon {
+                            iconName: "headphones"
+                            size: 20
+                            color: selected ? MobileTheme.accent : MobileTheme.textSecondary
+                        }
+                        Text {
+                            text: modelData.name
+                            color: selected ? MobileTheme.accent : MobileTheme.text
+                            font.pixelSize: 15
+                            font.weight: selected ? Font.DemiBold : Font.Normal
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Feuille Minuteur de veille & Vitesse de lecture
+    MobileBottomSheet {
+        id: timerSheet
+        z: 10
+        ColumnLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Text {
+                text: "Minuteur de veille"
+                color: MobileTheme.text
+                font.pixelSize: 18
+                font.weight: Font.Bold
+                Layout.leftMargin: 20
+                Layout.rightMargin: 20
+            }
+            Flow {
+                Layout.fillWidth: true
+                Layout.leftMargin: 20
+                Layout.rightMargin: 20
+                spacing: 8
+                Repeater {
+                    model: [
+                        { mins: 0, label: "Désactivé" },
+                        { mins: -1, label: "Fin du morceau" },
+                        { mins: 15, label: "15 min" },
+                        { mins: 30, label: "30 min" },
+                        { mins: 45, label: "45 min" },
+                        { mins: 60, label: "60 min" }
+                    ]
+                    delegate: PillButton {
+                        required property var modelData
+                        text: modelData.label
+                        implicitHeight: 34
+                        checked: (modelData.mins === -1 && backend.sleepAfterTrack)
+                                 || (modelData.mins === 0 && !backend.sleepAfterTrack && backend.sleepTimerRemaining === 0)
+                                 || (modelData.mins > 0 && Math.abs(Math.ceil(backend.sleepTimerRemaining / 60) - modelData.mins) === 0 && backend.sleepTimerRemaining > 0)
+                        onClicked: {
+                            backend.setSleepTimer(modelData.mins)
+                            timerSheet.close()
+                        }
+                    }
+                }
+            }
+            Text {
+                text: "Vitesse de lecture"
+                color: MobileTheme.text
+                font.pixelSize: 18
+                font.weight: Font.Bold
+                Layout.topMargin: 12
+                Layout.leftMargin: 20
+                Layout.rightMargin: 20
+            }
+            Flow {
+                Layout.fillWidth: true
+                Layout.leftMargin: 20
+                Layout.rightMargin: 20
+                Layout.bottomMargin: 8
+                spacing: 8
+                Repeater {
+                    model: [0.75, 1.0, 1.25, 1.5, 2.0]
+                    delegate: PillButton {
+                        required property real modelData
+                        text: modelData.toFixed(modelData === Math.floor(modelData) ? 0 : 2) + "×"
+                        implicitHeight: 34
+                        checked: Math.abs(backend.playbackSpeed - modelData) < 0.02
+                        onClicked: backend.setPlaybackSpeed(modelData)
                     }
                 }
             }

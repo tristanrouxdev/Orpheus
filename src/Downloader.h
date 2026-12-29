@@ -31,6 +31,22 @@ public:
     void removeFile(qint64 trackId);
     void enforceCacheLimit();
 
+    struct StorageReport {
+        qint64 audioBytes = 0;
+        int audioCount = 0;
+        qint64 coversBytes = 0;
+        int coversCount = 0;
+        qint64 dbBytes = 0;
+        qint64 orphanBytes = 0;
+        int orphanCount = 0;
+        qint64 freedBytes = 0;
+        int removedFiles = 0;
+    };
+    StorageReport storageStats() const;
+    StorageReport cleanupStorage(bool clearUnpinnedCache, qint64 keepTrackId = 0);
+    // Nettoyage léger au démarrage : supprime les .part résiduels hors téléchargements actifs.
+    int cleanupStalePartials();
+
     // Range le fichier d'un morceau là où il doit être : dossier de la première playlist
     // qui en a un, sinon bibliothèque d'Orpheus. Ne touche qu'aux fichiers connus de la
     // base et n'écrase jamais un fichier existant. false si le déplacement a échoué

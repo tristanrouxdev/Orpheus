@@ -35,7 +35,7 @@
         android:label="Orpheus"
         android:icon="@drawable/icon"
         android:requestLegacyExternalStorage="true"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:fullBackupOnly="false">
         <activity
             android:name="io.github.killex8569.orpheus.OrpheusActivity"

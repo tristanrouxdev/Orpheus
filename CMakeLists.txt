@@ -54,6 +54,7 @@ add_library(orpheus_core STATIC
     src/Paths.cpp
     src/Track.cpp
     src/TrackModel.cpp
+    src/AudioPresets.cpp
     src/CoverColor.cpp
     src/LocalScanner.cpp
     src/Database.cpp
@@ -75,7 +76,7 @@ add_library(orpheus_core STATIC
 if(IOS)
     target_sources(orpheus_core PRIVATE src/YtDlp.h src/YtDlpIos.cpp src/IosBridge.mm)
     set_source_files_properties(src/IosBridge.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    target_link_libraries(orpheus_core PUBLIC "-framework Foundation" "-framework UIKit" "-framework WebKit")
+    target_link_libraries(orpheus_core PUBLIC "-framework Foundation" "-framework UIKit" "-framework WebKit" "-framework AVFoundation" "-framework AVKit" "-framework Security")
 else()
     target_sources(orpheus_core PRIVATE src/YtDlp.cpp)
 endif()

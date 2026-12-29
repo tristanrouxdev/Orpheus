@@ -4,6 +4,7 @@
 #include <mpv/client.h>
 
 #include "AudioEngine.h"
+#include "AudioPresets.h"
 #include "Database.h"
 
 namespace {
@@ -17,7 +18,7 @@ QByteArray mpvQuote(const QString &s)
 
 class MpvEngine : public AudioEngine {
 public:
-    MpvEngine(Database *db, double volume, QObject *parent) : AudioEngine(parent)
+    MpvEngine(Database *db, double volume, QObject *parent) : AudioEngine(parent), m_db(db)
     {
         m_mpv = mpv_create();
         if (!m_mpv)
@@ -31,20 +32,27 @@ public:
         opt("terminal", "no");
         opt("input-default-bindings", "no");
         opt("audio-display", "no");
-        opt("gapless-audio", "weak");
+        opt("gapless-audio", "yes");
+        opt("audio-pitch-correction", "yes");
         opt("cache", "yes");
         opt("demuxer-max-bytes", "64MiB");
+        opt("demuxer-readahead-secs", "30");
         opt("audio-client-name", "Orpheus");
         opt("volume", QByteArray::number(volume));
-        if (db->settingBool("audio_exclusive", false))
+        if (m_db && m_db->settingBool("audio_exclusive", false))
             opt("audio-exclusive", "yes");
-        if (const QString dev = db->setting("audio_device"); !dev.isEmpty())
-            opt("audio-device", dev.toUtf8());
+        m_selectedDevice = m_db ? m_db->setting("audio_device").trimmed() : QString();
+        if (m_selectedDevice.isEmpty())
+            m_selectedDevice = QStringLiteral("auto");
+        opt("audio-device", m_selectedDevice.toUtf8());
         if (mpv_initialize(m_mpv) < 0)
             qFatal("libmpv : initialisation impossible");
         mpv_observe_property(m_mpv, 1, "pause", MPV_FORMAT_FLAG);
         mpv_observe_property(m_mpv, 2, "duration", MPV_FORMAT_DOUBLE);
         mpv_observe_property(m_mpv, 3, "volume", MPV_FORMAT_DOUBLE);
+        mpv_observe_property(m_mpv, 4, "audio-device-list", MPV_FORMAT_NODE);
+        mpv_observe_property(m_mpv, 5, "audio-device", MPV_FORMAT_STRING);
+        applyAudioSettings();
         // mpv réveille l'application depuis son propre thread : on traite les événements
         // dans la boucle Qt principale.
         mpv_set_wakeup_callback(
@@ -116,6 +124,85 @@ public:
         return pos;
     }
 
+    QList<AudioDevice> audioDevices() const override
+    {
+        QList<AudioDevice> out;
+        out.append({QStringLiteral("auto"), QStringLiteral("Automatique (système)"), true});
+        if (!m_mpv)
+            return out;
+        mpv_node node;
+        if (mpv_get_property(m_mpv, "audio-device-list", MPV_FORMAT_NODE, &node) < 0)
+            return out;
+        if (node.format == MPV_FORMAT_NODE_ARRAY && node.u.list) {
+            for (int i = 0; i < node.u.list->num; ++i) {
+                const mpv_node &item = node.u.list->values[i];
+                if (item.format != MPV_FORMAT_NODE_MAP || !item.u.list)
+                    continue;
+                QString name, desc;
+                for (int j = 0; j < item.u.list->num; ++j) {
+                    const char *k = item.u.list->keys[j];
+                    const mpv_node &v = item.u.list->values[j];
+                    if (v.format != MPV_FORMAT_STRING || !v.u.string)
+                        continue;
+                    if (qstrcmp(k, "name") == 0)
+                        name = QString::fromUtf8(v.u.string);
+                    else if (qstrcmp(k, "description") == 0)
+                        desc = QString::fromUtf8(v.u.string);
+                }
+                if (name.isEmpty() || name == QLatin1String("auto"))
+                    continue;
+                out.append({name, desc.isEmpty() ? name : desc, false});
+            }
+        }
+        mpv_free_node_contents(&node);
+        return out;
+    }
+
+    QString currentAudioDevice() const override
+    {
+        return m_selectedDevice.isEmpty() ? QStringLiteral("auto") : m_selectedDevice;
+    }
+
+    QString currentAudioDeviceName() const override
+    {
+        const QString cur = currentAudioDevice();
+        for (const AudioDevice &d : audioDevices())
+            if (d.id == cur)
+                return d.name;
+        if (m_mpv) {
+            if (char *ao = mpv_get_property_string(m_mpv, "current-ao")) {
+                const QString name = QString::fromUtf8(ao);
+                mpv_free(ao);
+                if (!name.isEmpty())
+                    return name;
+            }
+        }
+        return QStringLiteral("Automatique (système)");
+    }
+
+    void setAudioDevice(const QString &deviceId) override
+    {
+        const QString target = deviceId.trimmed().isEmpty() ? QStringLiteral("auto") : deviceId.trimmed();
+        m_selectedDevice = target;
+        if (m_mpv)
+            mpv_set_property_string(m_mpv, "audio-device", target.toUtf8().constData());
+        emit audioDevicesChanged();
+    }
+
+    void refreshAudioDevices() override { emit audioDevicesChanged(); }
+
+    bool supportsAudioEffects() const override { return true; }
+
+    void applyAudioSettings() override
+    {
+        if (!m_mpv || !m_db)
+            return;
+        const bool norm = m_db->settingBool("audio_normalize", false);
+        const QString eq = m_db->setting("audio_eq", QStringLiteral("flat"));
+        const QString chain = AudioPresets::buildMpvFilterChain(eq, norm);
+        mpv_set_property_string(m_mpv, "af", chain.toUtf8().constData());
+    }
+
 private:
     void onEvents()
     {
@@ -135,6 +222,8 @@ private:
                     emit durationChanged(*static_cast<double *>(p->data));
                 else if (name == "volume" && p->format == MPV_FORMAT_DOUBLE)
                     emit volumeChanged(*static_cast<double *>(p->data));
+                else if (name == "audio-device-list" || name == "audio-device")
+                    emit audioDevicesChanged();
                 break;
             }
             case MPV_EVENT_FILE_LOADED:
@@ -159,8 +248,10 @@ private:
         }
     }
 
+    Database *m_db = nullptr;
     mpv_handle *m_mpv = nullptr;
     qint64 m_entryId = -1;
+    QString m_selectedDevice;
 };
 
 }  // namespace

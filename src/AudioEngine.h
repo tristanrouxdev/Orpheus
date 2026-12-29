@@ -1,12 +1,19 @@
 #pragma once
 
+#include <QList>
 #include <QObject>
+#include <QString>
 
 class Database;
 
+struct AudioDevice {
+    QString id;
+    QString name;
+    bool isDefault = false;
+};
+
 // Moteur de lecture audio : libmpv sur ordinateur (AudioEngineMpv.cpp), Qt Multimedia
-// sous Android (AudioEngineQt.cpp). Un seul des deux est compilé ; Player s'appuie
-// dessus pour la file, la stratégie de chargement et les statistiques.
+// sous Android (AudioEngineQt.cpp), AVFoundation sous iOS (AudioEngineIos.mm).
 class AudioEngine : public QObject {
     Q_OBJECT
 public:
@@ -23,6 +30,15 @@ public:
     virtual void setSpeed(double speed) = 0;
     virtual double position() const = 0;
 
+    // Sorties audio et effets (sélection à chaud).
+    virtual QList<AudioDevice> audioDevices() const { return {}; }
+    virtual QString currentAudioDevice() const { return {}; }
+    virtual QString currentAudioDeviceName() const { return {}; }
+    virtual void setAudioDevice(const QString &deviceId) { Q_UNUSED(deviceId); }
+    virtual void refreshAudioDevices() {}
+    virtual void applyAudioSettings() {}
+    virtual bool supportsAudioEffects() const { return false; }
+
 signals:
     void loaded();                                       // lecture du morceau chargé démarrée
     void finished(bool error, const QString &message);   // fin du morceau chargé (ou erreur)
@@ -30,4 +46,5 @@ signals:
     void pausedChanged(bool paused);
     void durationChanged(double seconds);
     void volumeChanged(double volume);
+    void audioDevicesChanged();
 };

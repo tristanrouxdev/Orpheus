@@ -102,12 +102,21 @@ bool Backend::init(QString *error)
     });
     m_searchSource = m_db.setting("search_source", "youtube");
 
-    connect(m_player, &Player::stateChanged, this, &Backend::playerChanged);
+    connect(m_player, &Player::stateChanged, this, [this] {
+        updatePositionTimer();
+        emit playerChanged();
+    });
     connect(m_player, &Player::trackChanged, this, [this] {
         updateCoverAccent();
+        updatePositionTimer();
         refreshRecent();
         emit trackChanged();
         emit playerChanged();
+    });
+    connect(m_player, &Player::audioDevicesChanged, this, &Backend::audioOutputsChanged);
+    connect(m_player, &Player::pauseAfterCurrentTriggered, this, [this] {
+        emit sleepTimerChanged();
+        emit toast(QStringLiteral("Minuteur de veille : lecture mise en pause"), false);
     });
     connect(m_player, &Player::queueChanged, this, [this] {
         m_queue.setTracks(m_player->queue());
@@ -163,10 +172,25 @@ bool Backend::init(QString *error)
             m_styleRefreshTimer.start();
     });
 
-    // Position du lecteur rafraîchie 4 fois par seconde pendant la lecture.
+    // Position du lecteur rafraîchie 4 fois par seconde uniquement pendant la lecture active.
     m_positionTimer.setInterval(250);
     connect(&m_positionTimer, &QTimer::timeout, this, &Backend::positionChanged);
-    m_positionTimer.start();
+    updatePositionTimer();
+    m_sleepTimer.setInterval(1000);
+    connect(&m_sleepTimer, &QTimer::timeout, this, [this] {
+        if (m_sleepRemainingSecs <= 0) {
+            m_sleepTimer.stop();
+            return;
+        }
+        --m_sleepRemainingSecs;
+        if (m_sleepRemainingSecs <= 0) {
+            m_sleepTimer.stop();
+            if (m_player->current() && !m_player->paused())
+                m_player->setPaused(true);
+            emit toast(QStringLiteral("Minuteur de veille : lecture mise en pause"), false);
+        }
+        emit sleepTimerChanged();
+    });
     m_refreshTimer.setSingleShot(true);
     m_refreshTimer.setInterval(700);
     connect(&m_refreshTimer, &QTimer::timeout, this, [this] {
@@ -206,6 +230,12 @@ bool Backend::init(QString *error)
     });
     // Les téléchargements en attente reprennent quelques secondes après le démarrage.
     QTimer::singleShot(3000, m_dl, &Downloader::resumePending);
+    // Entretien léger (fichiers .part orphelins + maintenance SQLite sans VACUUM bloquant).
+    QTimer::singleShot(12000, this, [this] {
+        if (m_dl)
+            m_dl->cleanupStalePartials();
+        m_db.maintenance(false);
+    });
     // Paroles des morceaux déjà en local, récupérées tranquillement en arrière-plan.
     QTimer::singleShot(15000, m_lyrics, &LyricsService::enqueueMissing);
     // Genres/styles musicaux récupérés doucement en arrière-plan (iTunes / Deezer).
@@ -298,10 +328,9 @@ void Backend::updateCoverAccent()
     m_coverAccentColor = QColor::fromHsl(int(h), 102, 58).toRgb();
 }
 
-void Backend::enrichPlaylist(Playlist &p) const
+void Backend::enrichPlaylist(Playlist &p, const QList<QPair<QString, QString>> &sources) const
 {
     p.covers.clear();
-    const auto sources = m_db.playlistCoverSources(p.id, 4);
     for (const auto &[ytId, thumb] : sources) {
         const QString url = resolveCoverUrl(ytId, thumb);
         if (!url.isEmpty())
@@ -322,6 +351,15 @@ void Backend::enrichPlaylist(Playlist &p) const
     }
     const uint h = qHash(p.name) % 360;
     p.accentColor = QColor::fromHsl(int(h), 110, 58).toRgb().name();
+}
+
+void Backend::updatePositionTimer()
+{
+    const bool active = m_player && !m_player->source().isEmpty() && !m_player->paused();
+    if (active && !m_positionTimer.isActive())
+        m_positionTimer.start();
+    else if (!active && m_positionTimer.isActive())
+        m_positionTimer.stop();
 }
 
 void Backend::refreshRecent()
@@ -377,15 +415,16 @@ void Backend::refreshPlaylists()
         m_placedLayout = m_db.layoutVersion();
         m_dl->schedulePlacement();
     }
+    const auto allSources = m_db.allPlaylistCoverSources(4);
     m_playlists.clear();
     for (Playlist p : m_db.playlists()) {
-        enrichPlaylist(p);
+        enrichPlaylist(p, allSources.value(p.id));
         m_playlists.append(p.toMap());
     }
     emit playlistsChanged();
     if (m_currentPlaylistId > 0) {
         if (auto p = m_db.playlist(m_currentPlaylistId)) {
-            enrichPlaylist(*p);
+            enrichPlaylist(*p, allSources.value(p->id));
             m_currentPlaylist = p->toMap();
             emit currentPlaylistChanged();
         }
@@ -416,12 +455,16 @@ void Backend::updateMarks()
     QSet<QString> keys;
     // Pendant un Jam : morceaux de la file commune ; sinon, playlist en cours de remplissage.
     const bool jam = m_jam && m_jam->active();
-    if (jam || !targetPlaylistName().isEmpty()) {
-        for (const Track &t : jam ? m_jam->queue()->tracks() : m_db.playlistTracks(m_targetPlaylistId)) {
+    if (jam) {
+        for (const Track &t : m_jam->queue()->tracks()) {
             ids.insert(t.id);
             if (const QString k = Matcher::matchKey(t.artist, t.title); !k.isEmpty())
                 keys.insert(k);
         }
+    } else if (m_targetPlaylistId > 0 && !targetPlaylistName().isEmpty()) {
+        const auto marks = m_db.playlistTrackMarks(m_targetPlaylistId);
+        ids = marks.first;
+        keys = marks.second;
     }
     m_search.setMarks(ids, keys);
     m_local.setMarks(ids, keys);
@@ -935,7 +978,7 @@ void Backend::openPlaylist(qint64 id)
     }
     m_currentPlaylistId = id;
     Playlist pl = *p;
-    enrichPlaylist(pl);
+    enrichPlaylist(pl, m_db.playlistCoverSources(pl.id, 4));
     m_currentPlaylist = pl.toMap();
     if (m_collab)
         m_collab->setActivePlaylist(p->kind == QLatin1String("collab") ? id : 0);
@@ -1484,7 +1527,136 @@ void Backend::setSetting(const QString &key, const QString &value)
     }
     if (key == "cache_max_mb")
         m_dl->enforceCacheLimit();
+    if (key == "audio_normalize" || key == "audio_eq")
+        m_player->applyAudioSettings();
+    if (key == "audio_device")
+        m_player->setAudioDevice(value);
     emit accountsChanged();
+}
+
+QVariantList Backend::audioDevices() const
+{
+    QVariantList out;
+    if (!m_player)
+        return out;
+    for (const AudioDevice &d : m_player->audioDevices())
+        out.append(QVariantMap{{"id", d.id}, {"name", d.name}, {"isDefault", d.isDefault}});
+    return out;
+}
+
+QString Backend::currentAudioDevice() const
+{
+    return m_player ? m_player->currentAudioDevice() : QString();
+}
+
+QString Backend::currentAudioOutputName() const
+{
+    return m_player ? m_player->currentAudioDeviceName() : QString();
+}
+
+bool Backend::supportsAudioEffects() const
+{
+    return m_player && m_player->supportsAudioEffects();
+}
+
+void Backend::selectAudioDevice(const QString &deviceId)
+{
+    const QString clean = deviceId.trimmed().isEmpty() ? QStringLiteral("auto") : deviceId.trimmed();
+    if (clean == QLatin1String("auto"))
+        m_db.removeSetting(QStringLiteral("audio_device"));
+    else
+        m_db.setSetting(QStringLiteral("audio_device"), clean);
+    m_player->setAudioDevice(clean);
+    emit audioOutputsChanged();
+    emit toast(QStringLiteral("Sortie audio : %1").arg(currentAudioOutputName()), false);
+}
+
+void Backend::refreshAudioOutputs()
+{
+    if (m_player)
+        m_player->refreshAudioOutputs();
+}
+
+void Backend::openAudioOutputPicker()
+{
+#ifdef Q_OS_IOS
+    IosBridge::showAudioOutputPicker();
+#else
+    refreshAudioOutputs();
+#endif
+}
+
+void Backend::setPlaybackSpeed(double speed)
+{
+    if (m_jam && m_jam->active()) {
+        emit toast(QStringLiteral("Vitesse non modifiable pendant un Jam"), true);
+        return;
+    }
+    m_player->setPlaybackSpeed(speed);
+}
+
+void Backend::setSleepTimer(int minutes)
+{
+    m_sleepTimer.stop();
+    m_sleepRemainingSecs = 0;
+    if (minutes < 0) {
+        m_player->setPauseAfterCurrent(true);
+        emit sleepTimerChanged();
+        emit toast(QStringLiteral("La lecture s'arrêtera à la fin du morceau"), false);
+        return;
+    }
+    m_player->setPauseAfterCurrent(false);
+    if (minutes > 0) {
+        m_sleepRemainingSecs = qMin(minutes, 240) * 60;
+        m_sleepTimer.start();
+        emit toast(QStringLiteral("Minuteur de veille réglé sur %1 min").arg(qMin(minutes, 240)), false);
+    }
+    emit sleepTimerChanged();
+}
+
+namespace {
+QVariantMap formatStorageReport(const Downloader::StorageReport &r)
+{
+    const QLocale loc;
+    return {
+        {"audioBytes", r.audioBytes},
+        {"audioText", loc.formattedDataSize(r.audioBytes)},
+        {"audioCount", r.audioCount},
+        {"coversBytes", r.coversBytes},
+        {"coversText", loc.formattedDataSize(r.coversBytes)},
+        {"coversCount", r.coversCount},
+        {"dbBytes", r.dbBytes},
+        {"dbText", loc.formattedDataSize(r.dbBytes)},
+        {"orphanBytes", r.orphanBytes},
+        {"orphanText", loc.formattedDataSize(r.orphanBytes)},
+        {"orphanCount", r.orphanCount},
+        {"freedBytes", r.freedBytes},
+        {"freedText", loc.formattedDataSize(r.freedBytes)},
+    };
+}
+}  // namespace
+
+void Backend::refreshStorageStats()
+{
+    if (!m_dl)
+        return;
+    m_storageBreakdown = formatStorageReport(m_dl->storageStats());
+    emit downloadsChanged();
+}
+
+void Backend::cleanupStorage(bool clearUnpinnedCache)
+{
+    if (!m_dl)
+        return;
+    const Downloader::StorageReport rep = m_dl->cleanupStorage(clearUnpinnedCache, currentTrackId());
+    m_storageBreakdown = formatStorageReport(rep);
+    refreshPlaylists();
+    emit downloadsChanged();
+    const QLocale loc;
+    emit toast(QStringLiteral("Stockage optimisé : %1 libérés (%2 fichier(s))")
+                   .arg(loc.formattedDataSize(rep.freedBytes))
+                   .arg(rep.removedFiles),
+               false);
 }
 
 void Backend::copyText(const QString &text)

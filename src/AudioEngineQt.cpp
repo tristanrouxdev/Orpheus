@@ -1,19 +1,39 @@
 // Lecture par Qt Multimedia : Android (libmpv n'y est pas disponible).
 
+#include <QAudioDevice>
 #include <QAudioOutput>
+#include <QMediaDevices>
 #include <QMediaPlayer>
 #include <QUrl>
 
 #include "AudioEngine.h"
+#include "Database.h"
+#ifdef Q_OS_ANDROID
+#include "AndroidBridge.h"
+#endif
 
 namespace {
 
+QString encodeDeviceId(const QByteArray &raw)
+{
+    return QString::fromLatin1(raw.toBase64());
+}
+
 class QtEngine : public AudioEngine {
 public:
-    QtEngine(double volume, QObject *parent) : AudioEngine(parent)
+    QtEngine(Database *db, double volume, QObject *parent) : AudioEngine(parent), m_db(db)
     {
         m_player.setAudioOutput(&m_output);
+        m_selectedDeviceId = m_db ? m_db->setting("audio_device").trimmed() : QString();
+        if (m_selectedDeviceId.isEmpty())
+            m_selectedDeviceId = QStringLiteral("auto");
+        applyCurrentDevice();
         setVolume(volume);
+
+        connect(&m_mediaDevices, &QMediaDevices::audioOutputsChanged, this, [this] {
+            applyCurrentDevice();
+            emit audioDevicesChanged();
+        });
         connect(&m_player, &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus s) {
             if (!m_active)
                 return;
@@ -50,6 +70,8 @@ public:
         const QUrl url = target.contains(QLatin1String("://")) ? QUrl(target) : QUrl::fromLocalFile(target);
         if (!url.isValid())
             return false;
+        if (!paused)
+            ensureRoute();
         m_active = false;  // pas de signal pour le morceau remplacé
         m_player.stop();
         m_started = false;
@@ -65,7 +87,13 @@ public:
         m_player.stop();
     }
 
-    void setPaused(bool paused) override { paused ? m_player.pause() : m_player.play(); }
+    void setPaused(bool paused) override
+    {
+        if (!paused)
+            ensureRoute();
+        paused ? m_player.pause() : m_player.play();
+    }
+
     void togglePause() override { setPaused(m_player.playbackState() == QMediaPlayer::PlayingState); }
 
     void seek(double seconds) override
@@ -78,16 +106,95 @@ public:
     void setSpeed(double speed) override { m_player.setPlaybackRate(speed); }
     double position() const override { return m_player.position() / 1000.0; }
 
+    QList<AudioDevice> audioDevices() const override
+    {
+        QList<AudioDevice> out;
+        const QAudioDevice def = QMediaDevices::defaultAudioOutput();
+        const QString defLabel = def.isNull() ? QStringLiteral("Automatique (système)")
+                                              : QStringLiteral("Automatique (%1)").arg(def.description());
+        out.append({QStringLiteral("auto"), defLabel, true});
+        for (const QAudioDevice &dev : QMediaDevices::audioOutputs()) {
+            const QString id = encodeDeviceId(dev.id());
+            if (id.isEmpty())
+                continue;
+            const QString desc = dev.description().trimmed();
+            out.append({id, desc.isEmpty() ? QStringLiteral("Sortie audio") : desc, false});
+        }
+        return out;
+    }
+
+    QString currentAudioDevice() const override
+    {
+        return m_selectedDeviceId.isEmpty() ? QStringLiteral("auto") : m_selectedDeviceId;
+    }
+
+    QString currentAudioDeviceName() const override
+    {
+        const QAudioDevice active = m_output.device();
+        if (!active.isNull() && !active.description().trimmed().isEmpty())
+            return active.description().trimmed();
+        const QAudioDevice def = QMediaDevices::defaultAudioOutput();
+        return def.isNull() ? QStringLiteral("Sortie système") : def.description().trimmed();
+    }
+
+    void setAudioDevice(const QString &deviceId) override
+    {
+        m_selectedDeviceId = deviceId.trimmed().isEmpty() ? QStringLiteral("auto") : deviceId.trimmed();
+        applyCurrentDevice();
+        emit audioDevicesChanged();
+    }
+
+    void refreshAudioDevices() override
+    {
+        applyCurrentDevice();
+        emit audioDevicesChanged();
+    }
+
 private:
+    void ensureRoute()
+    {
+#ifdef Q_OS_ANDROID
+        AndroidBridge::ensureMediaAudioRoute();
+#endif
+        if (m_selectedDeviceId.isEmpty() || m_selectedDeviceId == QLatin1String("auto")) {
+            const QAudioDevice def = QMediaDevices::defaultAudioOutput();
+            if (!def.isNull() && m_output.device().id() != def.id())
+                m_output.setDevice(def);
+        }
+    }
+
+    void applyCurrentDevice()
+    {
+        const QAudioDevice def = QMediaDevices::defaultAudioOutput();
+        if (m_selectedDeviceId.isEmpty() || m_selectedDeviceId == QLatin1String("auto")) {
+            if (!def.isNull() && m_output.device().id() != def.id())
+                m_output.setDevice(def);
+            return;
+        }
+        for (const QAudioDevice &dev : QMediaDevices::audioOutputs()) {
+            if (encodeDeviceId(dev.id()) == m_selectedDeviceId) {
+                if (m_output.device().id() != dev.id())
+                    m_output.setDevice(dev);
+                return;
+            }
+        }
+        // Périphérique débranché : retour immédiat sur la sortie par défaut.
+        if (!def.isNull() && m_output.device().id() != def.id())
+            m_output.setDevice(def);
+    }
+
+    Database *m_db = nullptr;
+    QMediaDevices m_mediaDevices;
     QAudioOutput m_output;  // déclarée avant : détruite après le lecteur qui l'utilise
     QMediaPlayer m_player;
+    QString m_selectedDeviceId;
     bool m_active = false;   // un morceau est chargé et ses signaux comptent
     bool m_started = false;  // « loaded » déjà émis pour ce morceau
 };
 
 }  // namespace
 
-AudioEngine *AudioEngine::create(Database *, double volume, QObject *parent)
+AudioEngine *AudioEngine::create(Database *db, double volume, QObject *parent)
 {
-    return new QtEngine(volume, parent);
+    return new QtEngine(db, volume, parent);
 }

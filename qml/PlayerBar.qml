@@ -212,12 +212,52 @@ Rectangle {
             }
         }
 
-        // Volume
+        // Volume & outils
         RowLayout {
             Layout.fillWidth: false
             Layout.minimumWidth: implicitWidth
             Layout.alignment: Qt.AlignVCenter
             spacing: root.width < 920 ? 6 : 8
+            IconButton {
+                iconName: "moon"
+                iconSize: 16
+                active: backend.sleepTimerRemaining > 0 || backend.sleepAfterTrack
+                tip: backend.sleepAfterTrack ? "Veille : fin du morceau"
+                     : backend.sleepTimerRemaining > 0 ? "Veille : " + Math.ceil(backend.sleepTimerRemaining / 60) + " min"
+                     : "Minuteur de veille"
+                onClicked: sleepMenu.open()
+                Menu {
+                    id: sleepMenu
+                    y: -implicitHeight
+                    MenuItem { text: "Désactivé"; onTriggered: backend.setSleepTimer(0) }
+                    MenuItem { text: "Fin du morceau"; onTriggered: backend.setSleepTimer(-1) }
+                    MenuItem { text: "15 minutes"; onTriggered: backend.setSleepTimer(15) }
+                    MenuItem { text: "30 minutes"; onTriggered: backend.setSleepTimer(30) }
+                    MenuItem { text: "45 minutes"; onTriggered: backend.setSleepTimer(45) }
+                    MenuItem { text: "60 minutes"; onTriggered: backend.setSleepTimer(60) }
+                }
+            }
+            IconButton {
+                iconName: "headphones"
+                iconSize: 17
+                tip: "Sortie audio : " + backend.currentAudioOutputName
+                onClicked: {
+                    backend.refreshAudioOutputs()
+                    outputMenu.open()
+                }
+                Menu {
+                    id: outputMenu
+                    y: -implicitHeight
+                    Repeater {
+                        model: backend.audioDevices
+                        MenuItem {
+                            required property var modelData
+                            text: (backend.currentAudioDevice === modelData.id ? "✓ " : "") + modelData.name
+                            onTriggered: backend.selectAudioDevice(modelData.id)
+                        }
+                    }
+                }
+            }
             IconButton {
                 iconName: "lyrics"
                 iconSize: 17

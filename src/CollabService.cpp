@@ -96,7 +96,7 @@ bool CollabService::isValidRelayUrl(const QString &url)
     if (clean.isEmpty())
         return false;
     const QUrl u(clean);
-    if (!u.isValid() || u.host().isEmpty())
+    if (!u.isValid() || u.host().isEmpty() || !u.userInfo().isEmpty())
         return false;
     const QString scheme = u.scheme().toLower();
     if (scheme == QLatin1String("https"))

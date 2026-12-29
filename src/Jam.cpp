@@ -376,8 +376,8 @@ void JamSession::onNewConnection()
 {
     while (QTcpSocket *s = m_server->nextPendingConnection()) {
         const quint32 ip = s->peerAddress().toIPv4Address();
-        // Adresse bloquée (trop de mauvais codes) : coupée sans la moindre réponse.
-        if (m_banned.contains(ip)) {
+        // Adresse bloquée (trop de mauvais codes) ou saturation : coupée sans réponse.
+        if (m_banned.contains(ip) || m_peers.size() >= 32) {
             s->abort();
             s->deleteLater();
             continue;

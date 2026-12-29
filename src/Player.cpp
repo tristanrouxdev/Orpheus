@@ -9,7 +9,7 @@
 namespace {
 
 // Délai avant de basculer en streaming si le téléchargement prioritaire traîne.
-constexpr int kStreamFallbackMs = 12000;
+constexpr int kStreamFallbackMs = 4500;
 
 }  // namespace
 
@@ -39,6 +39,7 @@ Player::Player(Database *db, Downloader *dl, YtDlp *yt, QObject *parent)
         prefetchNext();
     });
     connect(m_engine, &AudioEngine::restarted, this, &Player::seeked);
+    connect(m_engine, &AudioEngine::audioDevicesChanged, this, &Player::audioDevicesChanged);
     connect(m_engine, &AudioEngine::finished, this, [this](bool error, const QString &message) {
         if (error)
             onPlaybackError(message);
@@ -292,6 +293,17 @@ void Player::advance(bool naturalEnd)
         emit stateChanged();
         if (naturalEnd)
             emit endReached(id);
+        return;
+    }
+    if (naturalEnd && m_pauseAfterCurrent) {
+        m_pauseAfterCurrent = false;
+        finishListening();
+        m_engine->stop();
+        m_source.clear();
+        m_loading = false;
+        m_paused = true;
+        emit pauseAfterCurrentTriggered();
+        emit stateChanged();
         return;
     }
     int next = -1;
@@ -557,6 +569,65 @@ void Player::setSpeed(double speed)
         return;
     m_speed = speed;
     m_engine->setSpeed(m_speed);
+    emit stateChanged();
+}
+
+void Player::setPlaybackSpeed(double speed)
+{
+    if (m_external)
+        return;
+    speed = qBound(0.5, speed, 2.0);
+    if (qAbs(speed - m_speed) < 0.001)
+        return;
+    m_speed = speed;
+    m_engine->setSpeed(m_speed);
+    emit stateChanged();
+}
+
+void Player::setPauseAfterCurrent(bool on)
+{
+    if (m_pauseAfterCurrent == on)
+        return;
+    m_pauseAfterCurrent = on;
+    emit stateChanged();
+}
+
+QList<AudioDevice> Player::audioDevices() const
+{
+    return m_engine ? m_engine->audioDevices() : QList<AudioDevice>{};
+}
+
+QString Player::currentAudioDevice() const
+{
+    return m_engine ? m_engine->currentAudioDevice() : QString();
+}
+
+QString Player::currentAudioDeviceName() const
+{
+    return m_engine ? m_engine->currentAudioDeviceName() : QString();
+}
+
+void Player::setAudioDevice(const QString &deviceId)
+{
+    if (m_engine)
+        m_engine->setAudioDevice(deviceId);
+}
+
+void Player::refreshAudioOutputs()
+{
+    if (m_engine)
+        m_engine->refreshAudioDevices();
+}
+
+void Player::applyAudioSettings()
+{
+    if (m_engine)
+        m_engine->applyAudioSettings();
+}
+
+bool Player::supportsAudioEffects() const
+{
+    return m_engine && m_engine->supportsAudioEffects();
 }
 
 void Player::stop()

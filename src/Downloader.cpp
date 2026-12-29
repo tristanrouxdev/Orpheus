@@ -4,9 +4,13 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSet>
 #include <QTimer>
 
 #include "Matcher.h"
+#ifdef Q_OS_ANDROID
+#include "AndroidBridge.h"
+#endif
 
 static constexpr int kMaxAttempts = 3;
 static constexpr int kBackgroundGapMs = 1500;
@@ -343,4 +347,150 @@ void Downloader::enforceCacheLimit()
         removeFile(t.id);
         total -= t.fileSize;
     }
+}
+
+Downloader::StorageReport Downloader::storageStats() const
+{
+    StorageReport r;
+    const auto [audioBytes, audioCount] = m_db->cacheSize();
+    r.audioBytes = audioBytes;
+    r.audioCount = audioCount;
+
+    const QSet<QString> trackedPaths = m_db->allTrackedFilePaths();
+    const QSet<QString> knownIds = m_db->allTrackYtIds();
+    QSet<QString> activeYtIds;
+    for (auto it = m_active.constBegin(); it != m_active.constEnd(); ++it) {
+        if (const auto t = m_db->track(it.key()))
+            activeYtIds.insert(t->ytId);
+    }
+
+    const QDir lib(m_paths.library);
+    for (const QFileInfo &fi : lib.entryInfoList(QDir::Files | QDir::NoDotAndDotDot)) {
+        const QString clean = QDir::cleanPath(fi.absoluteFilePath());
+        const QString name = fi.fileName();
+        const bool isPartial = name.endsWith(QLatin1String(".part"));
+        const QString ytPrefix = name.section('.', 0, 0);
+        if (activeYtIds.contains(ytPrefix))
+            continue;
+        if (isPartial || !trackedPaths.contains(clean)) {
+            r.orphanBytes += fi.size();
+            ++r.orphanCount;
+        }
+    }
+
+    const QDir cov(m_paths.covers);
+    for (const QFileInfo &fi : cov.entryInfoList(QDir::Files | QDir::NoDotAndDotDot)) {
+        r.coversBytes += fi.size();
+        ++r.coversCount;
+        const QString ytId = fi.completeBaseName();
+        if (!knownIds.contains(ytId) && !activeYtIds.contains(ytId)) {
+            r.orphanBytes += fi.size();
+            ++r.orphanCount;
+        }
+    }
+
+    for (const QString &p : {m_paths.db, m_paths.db + QStringLiteral("-wal"), m_paths.db + QStringLiteral("-shm")}) {
+        const QFileInfo fi(p);
+        if (fi.exists())
+            r.dbBytes += fi.size();
+    }
+    return r;
+}
+
+int Downloader::cleanupStalePartials()
+{
+    QSet<QString> activeYtIds;
+    for (auto it = m_active.constBegin(); it != m_active.constEnd(); ++it) {
+        if (const auto t = m_db->track(it.key()))
+            activeYtIds.insert(t->ytId);
+    }
+    int removed = 0;
+    const QDir lib(m_paths.library);
+    for (const QFileInfo &fi : lib.entryInfoList({QStringLiteral("*.part")}, QDir::Files)) {
+        if (activeYtIds.contains(fi.fileName().section('.', 0, 0)))
+            continue;
+        if (QFile::remove(fi.absoluteFilePath()))
+            ++removed;
+    }
+    return removed;
+}
+
+Downloader::StorageReport Downloader::cleanupStorage(bool clearUnpinnedCache, qint64 keepTrackId)
+{
+    StorageReport out;
+    QSet<QString> activeYtIds;
+    for (auto it = m_active.constBegin(); it != m_active.constEnd(); ++it) {
+        if (const auto t = m_db->track(it.key()))
+            activeYtIds.insert(t->ytId);
+    }
+
+    if (clearUnpinnedCache) {
+        for (const Track &t : m_db->evictionCandidates()) {
+            if (t.id == keepTrackId || m_active.contains(t.id))
+                continue;
+            const qint64 sz = t.fileSize;
+            removeFile(t.id);
+            out.freedBytes += qMax<qint64>(0, sz);
+            ++out.removedFiles;
+        }
+    }
+
+    const QSet<QString> trackedPaths = m_db->allTrackedFilePaths();
+    const QSet<QString> knownIds = m_db->allTrackYtIds();
+
+    const QDir lib(m_paths.library);
+    for (const QFileInfo &fi : lib.entryInfoList(QDir::Files | QDir::NoDotAndDotDot)) {
+        const QString clean = QDir::cleanPath(fi.absoluteFilePath());
+        const QString name = fi.fileName();
+        const bool isPartial = name.endsWith(QLatin1String(".part"));
+        const QString ytPrefix = name.section('.', 0, 0);
+        if (activeYtIds.contains(ytPrefix))
+            continue;
+        if (isPartial || !trackedPaths.contains(clean)) {
+            const qint64 sz = fi.size();
+            if (QFile::remove(fi.absoluteFilePath())) {
+                out.freedBytes += sz;
+                ++out.removedFiles;
+            }
+        }
+    }
+
+    const QDir cov(m_paths.covers);
+    for (const QFileInfo &fi : cov.entryInfoList(QDir::Files | QDir::NoDotAndDotDot)) {
+        const QString ytId = fi.completeBaseName();
+        if (!knownIds.contains(ytId) && !activeYtIds.contains(ytId)) {
+            const qint64 sz = fi.size();
+            if (QFile::remove(fi.absoluteFilePath())) {
+                out.freedBytes += sz;
+                ++out.removedFiles;
+            }
+        }
+    }
+
+#ifdef Q_OS_ANDROID
+    const QDir updatesDir(AndroidBridge::updatesCacheDir());
+    for (const QFileInfo &fi : updatesDir.entryInfoList({QStringLiteral("*.apk"), QStringLiteral("*.part")}, QDir::Files)) {
+        const qint64 sz = fi.size();
+        if (QFile::remove(fi.absoluteFilePath())) {
+            out.freedBytes += sz;
+            ++out.removedFiles;
+        }
+    }
+#endif
+
+    const qint64 dbBefore = QFileInfo(m_paths.db).size() + QFileInfo(m_paths.db + QStringLiteral("-wal")).size();
+    m_db->maintenance(true);
+    const qint64 dbAfter = QFileInfo(m_paths.db).size() + QFileInfo(m_paths.db + QStringLiteral("-wal")).size();
+    if (dbBefore > dbAfter)
+        out.freedBytes += (dbBefore - dbAfter);
+
+    const StorageReport stats = storageStats();
+    out.audioBytes = stats.audioBytes;
+    out.audioCount = stats.audioCount;
+    out.coversBytes = stats.coversBytes;
+    out.coversCount = stats.coversCount;
+    out.dbBytes = stats.dbBytes;
+    out.orphanBytes = stats.orphanBytes;
+    out.orphanCount = stats.orphanCount;
+    return out;
 }

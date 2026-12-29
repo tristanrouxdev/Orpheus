@@ -5,10 +5,16 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.drawable.Icon;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -40,11 +46,69 @@ public class OrpheusService extends Service {
 
     MediaSession session;
     private PowerManager.WakeLock wakeLock;
+    private AudioManager audioManager;
+    private AudioFocusRequest focusRequest;
+    private boolean hasAudioFocus = false;
+    private boolean pausedByFocusLoss = false;
+    private BroadcastReceiver noisyReceiver;
+
+    private final AudioManager.OnAudioFocusChangeListener focusListener = focusChange -> {
+        if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+            hasAudioFocus = false;
+            pausedByFocusLoss = false;
+            if (playing)
+                OrpheusAndroid.command("pause");
+        } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            if (playing) {
+                pausedByFocusLoss = true;
+                OrpheusAndroid.command("pause");
+            }
+        } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
+            hasAudioFocus = true;
+            if (pausedByFocusLoss) {
+                pausedByFocusLoss = false;
+                OrpheusAndroid.command("play");
+            }
+        }
+    };
+
+    private void requestFocus() {
+        if (audioManager == null || hasAudioFocus)
+            return;
+        if (Build.VERSION.SDK_INT >= 26) {
+            if (focusRequest == null) {
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build();
+                focusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(attrs)
+                    .setOnAudioFocusChangeListener(focusListener)
+                    .build();
+            }
+            hasAudioFocus = audioManager.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        } else {
+            hasAudioFocus = audioManager.requestAudioFocus(
+                focusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+                == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        }
+    }
+
+    private void abandonFocus() {
+        if (audioManager == null || !hasAudioFocus)
+            return;
+        if (Build.VERSION.SDK_INT >= 26 && focusRequest != null)
+            audioManager.abandonAudioFocusRequest(focusRequest);
+        else
+            audioManager.abandonAudioFocus(focusListener);
+        hasAudioFocus = false;
+    }
 
     @Override
     public void onCreate() {
         super.onCreate();
         instance = this;
+        audioManager = getSystemService(AudioManager.class);
         getSystemService(NotificationManager.class).createNotificationChannel(
             new NotificationChannel(CHANNEL, "Lecture", NotificationManager.IMPORTANCE_LOW));
         session = new MediaSession(this, "Orpheus");
@@ -59,6 +123,19 @@ public class OrpheusService extends Service {
             @Override public void onCustomAction(String action, Bundle extras) { OrpheusAndroid.command(action); }
         });
         session.setActive(true);
+        // Pause immédiate quand un casque filaire ou Bluetooth est débranché.
+        noisyReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction()) && playing)
+                    OrpheusAndroid.command("pause");
+            }
+        };
+        IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+        if (Build.VERSION.SDK_INT >= 33)
+            registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        else
+            registerReceiver(noisyReceiver, filter);
         // Téléchargements et lecture continuent écran éteint.
         wakeLock = getSystemService(PowerManager.class).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "orpheus:playback");
         wakeLock.setReferenceCounted(false);
@@ -122,10 +199,13 @@ public class OrpheusService extends Service {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
         else
             startForeground(NOTIFICATION_ID, notification);
-        if (playing)
+        if (playing) {
+            OrpheusAndroid.ensureMediaAudioRoute(this);
+            requestFocus();
             wakeLock.acquire();
-        else if (wakeLock.isHeld())
+        } else if (wakeLock.isHeld()) {
             wakeLock.release();
+        }
     }
 
     private Notification.Action action(int icon, String label, String command, int requestCode) {
@@ -136,6 +216,7 @@ public class OrpheusService extends Service {
     }
 
     void finish() {
+        abandonFocus();
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
     }
@@ -143,6 +224,14 @@ public class OrpheusService extends Service {
     @Override
     public void onDestroy() {
         instance = null;
+        if (noisyReceiver != null) {
+            try {
+                unregisterReceiver(noisyReceiver);
+            } catch (IllegalArgumentException ignore) {
+            }
+            noisyReceiver = null;
+        }
+        abandonFocus();
         if (wakeLock.isHeld())
             wakeLock.release();
         session.release();

@@ -525,12 +525,43 @@ ScrollView {
 
         Card {
             id: storageCard
+            Component.onCompleted: backend.refreshStorageStats()
             // Playlists triées de la plus lourde à la plus légère.
             readonly property var rows: backend.playlists.slice().sort((a, b) => b.diskSize - a.diskSize)
             readonly property real maxSize: rows.length > 0 ? Math.max(1, rows[0].diskSize) : 1
             title: "Stockage des playlists"
             subtitle: rows.length + " playlist" + (rows.length > 1 ? "s" : "") + " · total sur le disque : <b>" + backend.cacheInfo + "</b>"
                       + "<br>Un morceau présent dans plusieurs playlists n'occupe le disque qu'une fois : la somme des lignes peut dépasser le total."
+
+            Text {
+                visible: backend.storageBreakdown && backend.storageBreakdown.audioText !== undefined
+                color: OTheme.muted
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+                text: "Audio : " + (backend.storageBreakdown.audioText || "0 o")
+                      + " · Pochettes : " + (backend.storageBreakdown.coversText || "0 o")
+                      + " · Base : " + (backend.storageBreakdown.dbText || "0 o")
+                      + (backend.storageBreakdown.orphanCount > 0
+                         ? " · Orphelins récupérables : " + backend.storageBreakdown.orphanText + " (" + backend.storageBreakdown.orphanCount + ")"
+                         : " · Aucun fichier orphelin")
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                PillButton {
+                    text: "Nettoyer les orphelins & optimiser"
+                    iconName: "sync"
+                    onClicked: backend.cleanupStorage(false)
+                }
+                PillButton {
+                    text: "Vider le cache non épinglé"
+                    iconName: "trash"
+                    danger: true
+                    onClicked: backend.cleanupStorage(true)
+                }
+            }
 
             Repeater {
                 model: storageCard.rows
@@ -646,16 +677,86 @@ ScrollView {
         }
 
         Card {
-            visible: !OTheme.mobile  // réglages de libmpv
-            title: "Sortie audio"
-            subtitle: "Appliqué au prochain démarrage d'Orpheus."
-            Toggle { key: "audio_exclusive"; def: false; label: "Mode exclusif"
-                     help: "Accès direct à la carte son, sans mixage par le système (bit-perfect si le matériel le permet)." }
+            title: "Sortie audio & qualité sonore"
+            subtitle: "Sortie active : <b>" + (backend.currentAudioOutputName || "Automatique") + "</b>"
+
+            PillButton {
+                visible: OTheme.ios
+                text: "Choisir la sortie audio (Casque / Bluetooth / AirPlay)"
+                iconName: "headphones"
+                primary: true
+                onClicked: backend.openAudioOutputPicker()
+            }
+
             RowLayout {
-                spacing: 12
+                visible: !OTheme.ios
+                spacing: 10
                 Layout.fillWidth: true
                 Text { text: "Périphérique"; color: OTheme.text; font.pixelSize: 14 }
-                Field { key: "audio_device"; Layout.fillWidth: true; placeholderText: "défaut (ex. pipewire, alsa/hw:1,0)" }
+                ComboBox {
+                    id: deviceCombo
+                    Layout.fillWidth: true
+                    implicitHeight: 36
+                    model: backend.audioDevices
+                    textRole: "name"
+                    valueRole: "id"
+                    currentIndex: {
+                        const devs = backend.audioDevices || []
+                        const idx = devs.findIndex(d => d.id === backend.currentAudioDevice)
+                        return idx >= 0 ? idx : 0
+                    }
+                    onActivated: (i) => {
+                        const devs = backend.audioDevices || []
+                        if (i >= 0 && i < devs.length)
+                            backend.selectAudioDevice(devs[i].id)
+                    }
+                    contentItem: Text {
+                        leftPadding: 12; rightPadding: 24
+                        text: deviceCombo.displayText
+                        color: OTheme.text
+                        elide: Text.ElideRight
+                        verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: 14
+                    }
+                    background: Rectangle { radius: 8; color: OTheme.panel2; border.color: OTheme.border }
+                }
+                PillButton {
+                    text: "Actualiser"
+                    iconName: "sync"
+                    onClicked: backend.refreshAudioOutputs()
+                }
+            }
+
+            Toggle {
+                visible: backend.supportsAudioEffects
+                key: "audio_normalize"
+                def: false
+                label: "Normalisation du volume"
+                help: "Égalise automatiquement les différences de volume entre les morceaux (sans écrêtage)."
+            }
+            GridLayout {
+                visible: backend.supportsAudioEffects
+                columns: OTheme.mobile ? 1 : 2
+                columnSpacing: 12
+                Text { text: "Égaliseur"; color: OTheme.text; font.pixelSize: 14 }
+                Choice {
+                    key: "audio_eq"
+                    options: [
+                        ["flat", "Neutre (désactivé)"],
+                        ["bass", "Basses profondes"],
+                        ["vocal", "Voix claires"],
+                        ["acoustic", "Acoustique"],
+                        ["bright", "Aigus cristallins"],
+                        ["night", "Écoute nocturne"]
+                    ]
+                }
+            }
+            Toggle {
+                visible: !OTheme.mobile
+                key: "audio_exclusive"
+                def: false
+                label: "Mode exclusif (au prochain démarrage)"
+                help: "Accès direct à la carte son, sans mixage par le système (bit-perfect si le matériel le permet)."
             }
         }
 

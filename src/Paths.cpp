@@ -1,9 +1,13 @@
 #include "Paths.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QUrl>
+#ifdef Q_OS_IOS
+#include "IosBridge.h"
+#endif
 
 Paths Paths::resolve()
 {
@@ -25,6 +29,14 @@ Paths Paths::resolve()
     p.db = p.data + "/orpheus.db";
     for (const QString &dir : {p.data, p.library, p.covers, p.bin})
         QDir().mkpath(dir);
+#ifdef Q_OS_UNIX
+    QFile::setPermissions(p.data, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+#endif
+#ifdef Q_OS_IOS
+    // Le cache audio et les pochettes peuvent être retéléchargés : exclus d'iCloud Backup.
+    IosBridge::excludeFromBackup(p.library);
+    IosBridge::excludeFromBackup(p.covers);
+#endif
     return p;
 }
 

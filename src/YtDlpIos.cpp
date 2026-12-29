@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -227,6 +228,13 @@ YtDlp::CancelFn YtDlp::download(const QString &ytId, const QString &libraryDir, 
                 const QByteArray bytes = cReply->readAll();
                 if (bytes.size() < 512)
                     return;
+                QImage img;
+                if (img.loadFromData(bytes)) {
+                    if (img.width() > 512 || img.height() > 512)
+                        img = img.scaled(512, 512, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                    img.save(coverPath, "JPEG", 82);
+                    return;
+                }
                 QFile cf(coverPath);
                 if (cf.open(QIODevice::WriteOnly | QIODevice::Truncate))
                     cf.write(bytes);

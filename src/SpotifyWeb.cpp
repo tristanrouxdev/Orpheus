@@ -249,12 +249,22 @@ void SpotifyWeb::loadRemoteSecrets(std::function<void(bool)> cb)
     m_remoteSecretsLoaded = true;
     QNetworkRequest req{QUrl(kSecretsUrl)};
     req.setHeader(QNetworkRequest::UserAgentHeader, kUa);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     QNetworkReply *r = m_net.get(req);
     connect(r, &QNetworkReply::finished, this, [this, r, cb] {
         r->deleteLater();
+        if (r->error() != QNetworkReply::NoError) {
+            cb(false);
+            return;
+        }
+        const QByteArray body = r->read(256 * 1024 + 1);
+        if (body.size() > 256 * 1024) {
+            cb(false);
+            return;
+        }
         const auto known = secrets().keys();
         const int before = known.isEmpty() ? 0 : *std::max_element(known.begin(), known.end());
-        const QJsonObject dict = parseJson(r->readAll());
+        const QJsonObject dict = parseJson(body);
         // Format attendu : {"61": [44, 55, …], …} ; tout le reste est ignoré.
         QJsonObject valid = parseJson(m_db->setting("spotify_totp_secrets").toUtf8());
         int after = before;
@@ -262,9 +272,11 @@ void SpotifyWeb::loadRemoteSecrets(std::function<void(bool)> cb)
             bool ok = false;
             const int version = it.key().toInt(&ok);
             const QJsonArray bytes = it.value().toArray();
-            const bool allInts = !bytes.isEmpty() && std::all_of(bytes.begin(), bytes.end(), [](const QJsonValue &b) {
-                return b.isDouble() && b.toDouble() >= 0 && b.toDouble() < 256 && b.toDouble() == b.toInt();
-            });
+            const bool allInts = !bytes.isEmpty() && bytes.size() <= 128
+                                 && std::all_of(bytes.begin(), bytes.end(), [](const QJsonValue &b) {
+                                        return b.isDouble() && b.toDouble() >= 0 && b.toDouble() < 256
+                                               && b.toDouble() == b.toInt();
+                                    });
             if (!ok || version <= 0 || !allInts)
                 continue;
             valid.insert(it.key(), bytes);
