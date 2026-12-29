@@ -635,12 +635,12 @@ ScrollView {
                 Choice {
                     key: "parallel_downloads"
                     implicitWidth: 200
-                    options: [["2", "2 (recommandé)"], ["1", "1 (le plus prudent)"], ["3", "3 (plus rapide)"]]
+                    options: [["4", "4 (recommandé)"], ["6", "6 (ultra rapide)"], ["3", "3"], ["2", "2 (modéré)"], ["1", "1 (prudent)"]]
                 }
             }
             Text {
-                text: "YouTube impose quelques secondes d'attente avant chaque morceau : en télécharger plusieurs à la fois accélère les playlists. "
-                      + "En cas d'erreurs « 403 » ou de vérification anti-robot, revenez à 1."
+                text: "Télécharger plusieurs morceaux en parallèle accélère fortement les albums et playlists. "
+                      + "En cas d'erreurs « 403 » ou de connexion instable, revenez à 1 ou 2."
                 color: OTheme.muted; font.pixelSize: 12; wrapMode: Text.WordWrap; Layout.fillWidth: true
             }
             GridLayout {

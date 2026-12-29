@@ -352,9 +352,9 @@ void Importer::importTracks(qint64 jobId, const QString &kind, const QString &re
             ++st->added;
         }
     };
-    // Résolution en parallèle (3 à la fois).
+    // Résolution en parallèle (6 à la fois).
     runParallel(
-        int(tracks.size()), 3,
+        int(tracks.size()), 6,
         [this, st, flush](int i, std::function<void()> done) {
             m_resolver->resolve(st->inputs[i], [this, st, flush, i, done](std::optional<Track> t, QString) {
                 st->results[i] = t;

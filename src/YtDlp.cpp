@@ -571,6 +571,7 @@ YtDlp::CancelFn YtDlp::download(const QString &ytId, const QString &libraryDir, 
              << "-x" << "--embed-metadata"
              << "--write-thumbnail" << "--convert-thumbnails" << "jpg"
              << "--retries" << "3" << "--fragment-retries" << "3"
+             << "--concurrent-fragments" << "4"
              << "--progress-template" << "download:ORPHEUS_PROGRESS %(progress._percent_str)s"
              << "--print" << "after_move:ORPHEUS_FILE %(filepath)s"
              << "--print" << "after_move:ORPHEUS_META %(.{title,track,artist,album,duration,abr,acodec,channel,uploader})j"
@@ -655,13 +656,14 @@ YtDlp::CancelFn YtDlp::download(const QString &ytId, const QString &libraryDir, 
     };
 
 #ifdef Q_OS_ANDROID
-    // Voie rapide native C++ (téléchargement direct HTTPS .m4a sans Python/ffmpeg) avec repli yt-dlp.
+    // Voie rapide native C++ (téléchargement direct HTTPS .m4a par blocs Range en parallèle) avec repli yt-dlp.
     struct DlState {
         bool cancelled = false;
         bool finished = false;
-        QPointer<QNetworkReply> reply;
+        InnerTube::CancelFn rangeCancel;
         QString partPath;
         CancelFn fallbackCancel;
+        std::function<void(bool, int)> tryResolve;
     };
     auto st = std::make_shared<DlState>();
     st->partPath = libraryDir + QStringLiteral("/") + ytId + QStringLiteral(".m4a.part");
@@ -670,122 +672,114 @@ YtDlp::CancelFn YtDlp::download(const QString &ytId, const QString &libraryDir, 
         if (st->finished || st->cancelled)
             return;
         st->cancelled = true;
-        if (st->reply)
-            st->reply->abort();
+        st->tryResolve = nullptr;
+        if (st->rangeCancel)
+            st->rangeCancel();
         if (st->fallbackCancel)
             st->fallbackCancel();
         if (!st->partPath.isEmpty())
             QFile::remove(st->partPath);
     };
 
-    m_innerTube->resolveAudio(ytId, [this, st, ytId, libraryDir, coversDir, progress, done, startYtDlpDownload](InnerTube::AudioStream stream) {
-        if (st->cancelled) {
-            if (!st->finished) {
-                st->finished = true;
-                done({}, QStringLiteral("téléchargement interrompu"));
-            }
-            return;
-        }
-        if (stream.url.isEmpty() || stream.isHls) {
-            st->fallbackCancel = startYtDlpDownload();
-            return;
-        }
-        QDir().mkpath(libraryDir);
-        QDir().mkpath(coversDir);
-        const QString ext = stream.ext.isEmpty() ? QStringLiteral("m4a") : stream.ext;
-        const QString finalPath = libraryDir + QStringLiteral("/") + ytId + QStringLiteral(".") + ext;
-        st->partPath = finalPath + QStringLiteral(".part");
-        QFile::remove(st->partPath);
-
-        auto file = std::make_shared<QFile>(st->partPath);
-        if (!file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            st->fallbackCancel = startYtDlpDownload();
-            return;
-        }
-
-        // Pochette téléchargée en parallèle et compressée (max 512×512 JPEG q82).
-        const QString coverPath = coversDir + QStringLiteral("/") + ytId + QStringLiteral(".jpg");
-        if (!QFileInfo::exists(coverPath)) {
-            QNetworkRequest cReq(QUrl(thumbUrl(ytId)));
-            cReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-            cReq.setTransferTimeout(15000);
-            QNetworkReply *cReply = m_dlNet->get(cReq);
-            connect(cReply, &QNetworkReply::finished, this, [cReply, coverPath] {
-                cReply->deleteLater();
-                if (cReply->error() != QNetworkReply::NoError)
-                    return;
-                const QByteArray bytes = cReply->readAll();
-                if (bytes.size() < 512)
-                    return;
-                QImage img;
-                if (img.loadFromData(bytes)) {
-                    if (img.width() > 512 || img.height() > 512)
-                        img = img.scaled(512, 512, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-                    img.save(coverPath, "JPEG", 82);
+    st->tryResolve = [this, st, ytId, libraryDir, coversDir, progress, done, startYtDlpDownload](bool verify, int startClientIdx) {
+        m_innerTube->resolveAudio(
+            ytId,
+            [this, st, ytId, libraryDir, coversDir, progress, done, startYtDlpDownload, verify, startClientIdx](InnerTube::AudioStream stream) {
+                if (st->cancelled) {
+                    if (!st->finished) {
+                        st->finished = true;
+                        st->tryResolve = nullptr;
+                        done({}, QStringLiteral("téléchargement interrompu"));
+                    }
                     return;
                 }
-                QFile cf(coverPath);
-                if (cf.open(QIODevice::WriteOnly | QIODevice::Truncate))
-                    cf.write(bytes);
-            });
-        }
+                if (stream.url.isEmpty() || stream.isHls) {
+                    st->tryResolve = nullptr;
+                    st->fallbackCancel = startYtDlpDownload();
+                    return;
+                }
+                QDir().mkpath(libraryDir);
+                QDir().mkpath(coversDir);
+                const QString ext = stream.ext.isEmpty() ? QStringLiteral("m4a") : stream.ext;
+                const QString finalPath = libraryDir + QStringLiteral("/") + ytId + QStringLiteral(".") + ext;
+                st->partPath = finalPath + QStringLiteral(".part");
+                QFile::remove(st->partPath);
 
-        QNetworkRequest req(QUrl(stream.url));
-        req.setHeader(QNetworkRequest::UserAgentHeader, stream.userAgent);
-        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-        req.setTransferTimeout(180000);
-        QNetworkReply *reply = m_dlNet->get(req);
-        st->reply = reply;
+                // Pochette téléchargée en parallèle et compressée (max 512×512 JPEG q82).
+                const QString coverPath = coversDir + QStringLiteral("/") + ytId + QStringLiteral(".jpg");
+                if (!QFileInfo::exists(coverPath)) {
+                    QNetworkRequest cReq(QUrl(thumbUrl(ytId)));
+                    cReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+                    cReq.setTransferTimeout(15000);
+                    QNetworkReply *cReply = m_dlNet->get(cReq);
+                    connect(cReply, &QNetworkReply::finished, this, [cReply, coverPath] {
+                        cReply->deleteLater();
+                        if (cReply->error() != QNetworkReply::NoError)
+                            return;
+                        const QByteArray bytes = cReply->readAll();
+                        if (bytes.size() < 512)
+                            return;
+                        QImage img;
+                        if (img.loadFromData(bytes)) {
+                            if (img.width() > 512 || img.height() > 512)
+                                img = img.scaled(512, 512, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                            img.save(coverPath, "JPEG", 82);
+                            return;
+                        }
+                        QFile cf(coverPath);
+                        if (cf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                            cf.write(bytes);
+                    });
+                }
 
-        connect(reply, &QNetworkReply::readyRead, this, [reply, file] {
-            if (file->isOpen())
-                file->write(reply->readAll());
-        });
-        connect(reply, &QNetworkReply::downloadProgress, this, [st, progress](qint64 received, qint64 total) {
-            if (st->cancelled || st->finished)
-                return;
-            if (total > 0)
-                progress(qBound(0.0, double(received) * 100.0 / double(total), 100.0));
-        });
-        connect(reply, &QNetworkReply::finished, this, [st, reply, file, finalPath, stream, done, startYtDlpDownload] {
-            if (file->isOpen()) {
-                file->write(reply->readAll());
-                file->flush();
-                file->close();
-            }
-            const auto err = reply->error();
-            reply->deleteLater();
-            st->reply = nullptr;
-            if (st->finished)
-                return;
-            if (st->cancelled) {
-                st->finished = true;
-                QFile::remove(st->partPath);
-                done({}, QStringLiteral("téléchargement interrompu"));
-                return;
-            }
-            if (err != QNetworkReply::NoError || QFileInfo(st->partPath).size() < 4096) {
-                QFile::remove(st->partPath);
-                st->fallbackCancel = startYtDlpDownload();
-                return;
-            }
-            QFile::remove(finalPath);
-            if (!QFile::rename(st->partPath, finalPath)) {
-                QFile::remove(st->partPath);
-                st->fallbackCancel = startYtDlpDownload();
-                return;
-            }
-            st->finished = true;
-            DownloadResult r;
-            r.path = finalPath;
-            r.codec = stream.codec.isEmpty() ? QStringLiteral("aac") : stream.codec;
-            r.bitrate = stream.bitrateKbps;
-            r.duration = stream.duration;
-            r.rawTitle = stream.title;
-            r.channel = stream.channel;
-            done(r, {});
-        });
-    });
+                st->rangeCancel = m_innerTube->downloadRangeFile(
+                    QUrl(stream.url), stream.userAgent, stream.contentLength, st->partPath,
+                    [st, progress](double pct) {
+                        if (!st->cancelled && !st->finished)
+                            progress(pct);
+                    },
+                    [st, finalPath, stream, done, startYtDlpDownload, verify, startClientIdx](bool ok, int httpStatus, const QString &) {
+                        st->rangeCancel = nullptr;
+                        if (st->finished)
+                            return;
+                        if (st->cancelled) {
+                            st->finished = true;
+                            st->tryResolve = nullptr;
+                            QFile::remove(st->partPath);
+                            done({}, QStringLiteral("téléchargement interrompu"));
+                            return;
+                        }
+                        if (!ok) {
+                            QFile::remove(st->partPath);
+                            if (!verify && httpStatus == 403 && startClientIdx == 0 && st->tryResolve) {
+                                st->tryResolve(true, 1);
+                                return;
+                            }
+                            st->tryResolve = nullptr;
+                            st->fallbackCancel = startYtDlpDownload();
+                            return;
+                        }
+                        st->tryResolve = nullptr;
+                        QFile::remove(finalPath);
+                        if (!QFile::rename(st->partPath, finalPath)) {
+                            QFile::remove(st->partPath);
+                            st->fallbackCancel = startYtDlpDownload();
+                            return;
+                        }
+                        st->finished = true;
+                        DownloadResult r;
+                        r.path = finalPath;
+                        r.codec = stream.codec.isEmpty() ? QStringLiteral("aac") : stream.codec;
+                        r.bitrate = stream.bitrateKbps;
+                        r.duration = stream.duration;
+                        r.rawTitle = stream.title;
+                        r.channel = stream.channel;
+                        done(r, {});
+                    });
+            },
+            verify, startClientIdx);
+    };
+    st->tryResolve(false, 0);
     return cancelFn;
 #endif
     return startYtDlpDownload();

@@ -1866,6 +1866,157 @@ private slots:
         QCOMPARE(det.tracks[0].album, QStringLiteral("BĒYĀH"));
         QCOMPARE(det.tracks[0].thumbnail, QStringLiteral("https://i.scdn.co/det300"));
     }
+
+    void innerTubeChunkedRangeDownload()
+    {
+        constexpr qint64 kTotalSize = 4718592;  // 4.5 Mio -> 5 blocs Range (teste aussi la relève au-delà de 4 workers)
+        constexpr qint64 kMaxChunk = 1024 * 1024;
+        QByteArray expected;
+        expected.resize(int(kTotalSize));
+        for (int i = 0; i < expected.size(); ++i)
+            expected[i] = char((i * 31 + 17) & 0xFF);
+
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        const quint16 port = server.serverPort();
+
+        QList<QPair<qint64, qint64>> requestedRanges;
+        bool failedSecondChunkOnce = false;
+        bool oversizedChunk = false;
+
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [&] {
+            while (QTcpSocket *sock = server.nextPendingConnection()) {
+                auto buf = std::make_shared<QByteArray>();
+                QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock, buf] {
+                    buf->append(sock->readAll());
+                    const qsizetype hdrEnd = buf->indexOf("\r\n\r\n");
+                    if (hdrEnd < 0)
+                        return;
+                    const QByteArray header = buf->left(hdrEnd);
+                    buf->remove(0, hdrEnd + 4);
+                    const QList<QByteArray> lines = header.split('\n');
+                    if (lines.isEmpty()) {
+                        sock->disconnectFromHost();
+                        return;
+                    }
+                    const QByteArray reqLine = lines.first().trimmed();
+                    const QByteArray path = reqLine.split(' ').value(1);
+
+                    if (path == "/forbidden.m4a") {
+                        sock->write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        sock->disconnectFromHost();
+                        return;
+                    }
+
+                    qint64 start = 0;
+                    qint64 end = kTotalSize - 1;
+                    bool hasRange = false;
+                    for (const QByteArray &raw : lines) {
+                        const QByteArray line = raw.trimmed();
+                        if (line.toLower().startsWith("range: bytes=")) {
+                            const QByteArray spec = line.mid(13);
+                            const qsizetype dash = spec.indexOf('-');
+                            if (dash > 0) {
+                                start = spec.left(dash).toLongLong();
+                                end = spec.mid(dash + 1).toLongLong();
+                                hasRange = true;
+                            }
+                        }
+                    }
+                    if (!hasRange || start < 0 || end < start || end >= kTotalSize) {
+                        sock->write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        sock->disconnectFromHost();
+                        return;
+                    }
+                    const qint64 len = end - start + 1;
+                    requestedRanges.append(qMakePair(start, end));
+                    if (len > kMaxChunk)
+                        oversizedChunk = true;
+
+                    // Simule une erreur transitoire 503 sur le 2e bloc une fois pour tester le réessai.
+                    if (start == kMaxChunk && !failedSecondChunkOnce) {
+                        failedSecondChunkOnce = true;
+                        sock->write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        sock->disconnectFromHost();
+                        return;
+                    }
+
+                    const QByteArray resp =
+                        "HTTP/1.1 206 Partial Content\r\n"
+                        "Accept-Ranges: bytes\r\n"
+                        "Content-Type: audio/mp4\r\n"
+                        "Content-Range: bytes "
+                        + QByteArray::number(start) + "-" + QByteArray::number(end) + "/"
+                        + QByteArray::number(kTotalSize) + "\r\n"
+                        "Content-Length: "
+                        + QByteArray::number(len) + "\r\n"
+                        "Connection: close\r\n\r\n";
+                    sock->write(resp);
+                    sock->write(expected.constData() + start, len);
+                    sock->disconnectFromHost();
+                });
+                QObject::connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+            }
+        });
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        InnerTube it;
+
+        // 1) Téléchargement réussi en 5 blocs parallèles (4 workers) + 1 réessai après 503.
+        const QString okPart = dir.filePath("track.m4a.part");
+        bool gotOk = false;
+        int gotStatus = 0;
+        QString gotErr;
+        double maxProgress = 0;
+        QEventLoop loop;
+        QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+        it.downloadRangeFile(
+            QUrl(QStringLiteral("http://127.0.0.1:%1/audio.m4a").arg(port)),
+            QStringLiteral("OrpheusTest/1.0"), kTotalSize, okPart,
+            [&](double pct) { maxProgress = qMax(maxProgress, pct); },
+            [&](bool ok, int httpStatus, const QString &err) {
+                gotOk = ok;
+                gotStatus = httpStatus;
+                gotErr = err;
+                loop.quit();
+            });
+        loop.exec();
+
+        QVERIFY2(gotOk, qPrintable(gotErr));
+        QCOMPARE(gotStatus, 206);
+        QVERIFY(failedSecondChunkOnce);
+        QVERIFY(!oversizedChunk);
+        QCOMPARE(requestedRanges.size(), 6);
+        QVERIFY(maxProgress >= 99.9);
+        QFile f(okPart);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QByteArray actual = f.readAll();
+        f.close();
+        QCOMPARE(actual.size(), expected.size());
+        QCOMPARE(actual, expected);
+
+        // 2) Échec 403 : pas de boucle de réessai, fichier .part supprimé proprement.
+        const QString badPart = dir.filePath("forbidden.m4a.part");
+        bool badOk = true;
+        int badStatus = 0;
+        QEventLoop loop2;
+        QTimer::singleShot(15000, &loop2, &QEventLoop::quit);
+        it.downloadRangeFile(
+            QUrl(QStringLiteral("http://127.0.0.1:%1/forbidden.m4a").arg(port)),
+            QStringLiteral("OrpheusTest/1.0"), kTotalSize, badPart,
+            [](double) {},
+            [&](bool ok, int httpStatus, const QString &) {
+                badOk = ok;
+                badStatus = httpStatus;
+                loop2.quit();
+            });
+        loop2.exec();
+
+        QVERIFY(!badOk);
+        QCOMPARE(badStatus, 403);
+        QVERIFY(!QFileInfo::exists(badPart));
+    }
 };
 
 QTEST_GUILESS_MAIN(CoreTest)

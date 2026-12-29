@@ -2250,51 +2250,63 @@ void Backend::saveCollectionAsPlaylist(bool download)
     }
     const qint64 pid = m_db.createPlaylist(title, QStringLiteral("user"));
     setTargetPlaylist(pid);
-    QList<Track> toResolve;
+    auto resolvedIds = std::make_shared<QVector<std::optional<qint64>>>(tracks.size());
+    QList<int> missingIdx;
     int added = 0;
-    for (const Track &t : tracks) {
+    for (int i = 0; i < tracks.size(); ++i) {
+        const Track &t = tracks[i];
         if (!t.ytId.isEmpty()) {
             const Track saved = t.id > 0 ? t : m_db.upsertTrack(t);
             m_db.addToPlaylist(pid, saved.id);
+            (*resolvedIds)[i] = saved.id;
             if (download)
                 m_dl->enqueue(saved.id);
             ++added;
         } else {
-            toResolve.append(t);
+            missingIdx.append(i);
         }
     }
     refreshPlaylists();
     emit collabPlaylistOpened(pid);
-    if (!toResolve.isEmpty()) {
+    if (!missingIdx.isEmpty()) {
         emit toast(download
-                       ? QStringLiteral("Album « %1 » : %2 prêt(s), %3 en recherche et téléchargement…").arg(title).arg(added).arg(toResolve.size())
-                       : QStringLiteral("Playlist « %1 » créée (%2 ajoutés, %3 en recherche…)").arg(title).arg(added).arg(toResolve.size()),
+                       ? QStringLiteral("Album « %1 » : %2 prêt(s), %3 en recherche et téléchargement…").arg(title).arg(added).arg(missingIdx.size())
+                       : QStringLiteral("Playlist « %1 » créée (%2 ajoutés, %3 en recherche…)").arg(title).arg(added).arg(missingIdx.size()),
                    false);
-        auto step = std::make_shared<std::function<void(int)>>();
-        std::weak_ptr<std::function<void(int)>> weak = step;
-        *step = [this, pid, toResolve, download, weak](int idx) {
-            if (idx >= toResolve.size()) {
+        auto completed = std::make_shared<int>(0);
+        runParallel(
+            int(missingIdx.size()), 6,
+            [this, pid, tracks, missingIdx, resolvedIds, completed, download](int k, std::function<void()> done) {
+                const int origIdx = missingIdx[k];
+                resolve(tracks[origIdx], [this, pid, origIdx, resolvedIds, completed, download, done](std::optional<Track> r, QString) {
+                    if (r) {
+                        (*resolvedIds)[origIdx] = r->id;
+                        m_db.addToPlaylist(pid, r->id);
+                        if (download)
+                            m_dl->enqueue(r->id);
+                    }
+                    ++(*completed);
+                    if (*completed % 2 == 0) {
+                        refreshPlaylists();
+                        if (m_currentPlaylistId == pid)
+                            openPlaylist(pid);
+                    }
+                    done();
+                });
+            },
+            [this, pid, resolvedIds] {
+                QList<qint64> orderedIds;
+                orderedIds.reserve(resolvedIds->size());
+                for (const auto &oid : std::as_const(*resolvedIds)) {
+                    if (oid && *oid > 0 && !orderedIds.contains(*oid))
+                        orderedIds.append(*oid);
+                }
+                if (!orderedIds.isEmpty())
+                    m_db.reorderPlaylistTracks(pid, orderedIds);
                 refreshPlaylists();
                 if (m_currentPlaylistId == pid)
                     openPlaylist(pid);
-                return;
-            }
-            resolve(toResolve[idx], [this, pid, idx, download, weak](std::optional<Track> r, QString) {
-                if (r) {
-                    m_db.addToPlaylist(pid, r->id);
-                    if (download)
-                        m_dl->enqueue(r->id);
-                }
-                if ((idx + 1) % 2 == 0) {
-                    refreshPlaylists();
-                    if (m_currentPlaylistId == pid)
-                        openPlaylist(pid);
-                }
-                if (auto fn = weak.lock())
-                    (*fn)(idx + 1);
             });
-        };
-        (*step)(0);
     } else {
         emit toast(download
                        ? QStringLiteral("Playlist « %1 » créée et %2 titre(s) mis en téléchargement").arg(title).arg(added)

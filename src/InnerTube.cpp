@@ -1,14 +1,19 @@
 #include "InnerTube.h"
 
 #include <QDateTime>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPointer>
 #include <QSet>
+#include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QVector>
 #include <memory>
 
 namespace {
@@ -425,7 +430,7 @@ void InnerTube::fetchPlaylistPage(const QString &listId, const QString &continua
     });
 }
 
-void InnerTube::resolveAudio(const QString &ytId, StreamCb cb)
+void InnerTube::resolveAudio(const QString &ytId, StreamCb cb, bool verify, int startClientIdx)
 {
     if (ytId.isEmpty()) {
         AudioStream err;
@@ -433,7 +438,274 @@ void InnerTube::resolveAudio(const QString &ytId, StreamCb cb)
         cb(err);
         return;
     }
-    tryPlayerClient(ytId, 0, {}, std::move(cb));
+    tryPlayerClient(ytId, startClientIdx, {}, verify, std::move(cb));
+}
+
+InnerTube::CancelFn InnerTube::downloadRangeFile(const QUrl &url, const QString &userAgent, qint64 contentLength,
+                                                 const QString &partPath, std::function<void(double)> progress,
+                                                 std::function<void(bool ok, int httpStatus, const QString &error)> done)
+{
+    constexpr qint64 kChunkBytes = 1024 * 1024;
+    constexpr qint64 kChunkThresholdBytes = 512 * 1024;
+    constexpr int kMaxChunkWorkers = 4;
+    constexpr int kChunkTimeoutMs = 30000;
+    constexpr int kSingleTimeoutMs = 180000;
+
+    QFile::remove(partPath);
+    auto file = std::make_shared<QFile>(partPath);
+    if (!file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        QTimer::singleShot(0, this, [done] {
+            done(false, 0, QStringLiteral("impossible d'écrire le fichier audio"));
+        });
+        return {};
+    }
+
+    struct RangeState {
+        bool cancelled = false;
+        bool finished = false;
+        std::shared_ptr<QFile> file;
+        QString partPath;
+        qint64 totalBytes = 0;
+        QList<QPair<qint64, qint64>> chunks;
+        QVector<qint64> received;
+        int nextIdx = 0;
+        int remaining = 0;
+        int inFlight = 0;
+        QList<QPointer<QNetworkReply>> activeReplies;
+        std::function<void(int, int)> startChunk;
+    };
+
+    auto st = std::make_shared<RangeState>();
+    st->file = file;
+    st->partPath = partPath;
+    st->totalBytes = contentLength;
+
+    auto abortAll = [st] {
+        const auto replies = st->activeReplies;
+        st->activeReplies.clear();
+        for (const QPointer<QNetworkReply> &r : replies) {
+            if (r)
+                r->abort();
+        }
+    };
+
+    auto finishOnce = [st, abortAll, done](bool ok, int httpStatus, const QString &err) {
+        if (st->finished)
+            return;
+        st->finished = true;
+        st->startChunk = nullptr;
+        if (!ok)
+            abortAll();
+        if (st->file && st->file->isOpen()) {
+            st->file->flush();
+            st->file->close();
+        }
+        if (!ok)
+            QFile::remove(st->partPath);
+        done(ok, httpStatus, err);
+    };
+
+    auto cancelFn = [st, abortAll, finishOnce] {
+        if (st->finished || st->cancelled)
+            return;
+        st->cancelled = true;
+        abortAll();
+        if (st->inFlight == 0)
+            finishOnce(false, 0, QStringLiteral("téléchargement interrompu"));
+    };
+
+    // Cas A : taille inconnue ou petit fichier (<= 512 Ko) -> GET unique (borné si taille connue).
+    if (contentLength <= kChunkThresholdBytes) {
+        QNetworkRequest req(url);
+        if (!userAgent.isEmpty())
+            req.setHeader(QNetworkRequest::UserAgentHeader, userAgent);
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        req.setTransferTimeout(kSingleTimeoutMs);
+        if (contentLength > 0)
+            req.setRawHeader("Range", QByteArray("bytes=0-") + QByteArray::number(contentLength - 1));
+
+        QNetworkReply *reply = m_net.get(req);
+        st->activeReplies.append(reply);
+        st->inFlight = 1;
+
+        connect(reply, &QNetworkReply::readyRead, this, [reply, st] {
+            if (!st->cancelled && !st->finished && st->file && st->file->isOpen())
+                st->file->write(reply->readAll());
+        });
+        connect(reply, &QNetworkReply::downloadProgress, this, [st, progress](qint64 received, qint64 total) {
+            if (st->cancelled || st->finished || !progress)
+                return;
+            const qint64 denom = total > 0 ? total : st->totalBytes;
+            if (denom > 0)
+                progress(qBound(0.0, double(received) * 100.0 / double(denom), 100.0));
+        });
+        connect(reply, &QNetworkReply::finished, this, [st, reply, finishOnce] {
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const auto netErr = reply->error();
+            const QString errStr = reply->errorString();
+            const QByteArray tail = (netErr == QNetworkReply::NoError && reply->isOpen()) ? reply->readAll() : QByteArray();
+            reply->deleteLater();
+            st->activeReplies.removeAll(reply);
+            st->inFlight = qMax(0, st->inFlight - 1);
+            if (st->finished)
+                return;
+            if (st->cancelled) {
+                finishOnce(false, 0, QStringLiteral("téléchargement interrompu"));
+                return;
+            }
+            if (st->file && st->file->isOpen()) {
+                if (!tail.isEmpty())
+                    st->file->write(tail);
+                st->file->flush();
+                st->file->close();
+            }
+            const qint64 fileSize = QFileInfo(st->partPath).size();
+            const bool statusOk = (status == 200 || status == 206);
+            const bool sizeOk = fileSize >= 4096 && (st->totalBytes <= 0 || fileSize == st->totalBytes);
+            if (netErr != QNetworkReply::NoError || !statusOk || !sizeOk) {
+                const QString msg = netErr != QNetworkReply::NoError
+                                        ? (status >= 400 ? QStringLiteral("HTTP %1").arg(status) : errStr)
+                                        : (statusOk ? QStringLiteral("fichier téléchargé incomplet")
+                                                    : QStringLiteral("HTTP %1").arg(status));
+                finishOnce(false, status, msg);
+                return;
+            }
+            finishOnce(true, status, {});
+        });
+        return cancelFn;
+    }
+
+    // Cas B : fichier > 512 Ko -> téléchargement parallèle par blocs Range <= 1 Mo.
+    if (!file->resize(contentLength)) {
+        file->close();
+        QFile::remove(partPath);
+        QTimer::singleShot(0, this, [done] {
+            done(false, 0, QStringLiteral("espace disque insuffisant"));
+        });
+        return {};
+    }
+
+    for (qint64 start = 0; start < contentLength; start += kChunkBytes) {
+        const qint64 end = qMin(start + kChunkBytes - 1, contentLength - 1);
+        st->chunks.append(qMakePair(start, end));
+    }
+    st->received.fill(0, st->chunks.size());
+    st->remaining = st->chunks.size();
+
+    auto emitProgress = [st, progress] {
+        if (st->cancelled || st->finished || !progress || st->totalBytes <= 0)
+            return;
+        qint64 sum = 0;
+        for (qint64 r : std::as_const(st->received))
+            sum += r;
+        progress(qBound(0.0, double(sum) * 100.0 / double(st->totalBytes), 100.0));
+    };
+
+    st->startChunk = [this, st, url, userAgent, abortAll, finishOnce, emitProgress, progress, done](int idx, int attempt) {
+        if (st->cancelled || st->finished)
+            return;
+        const auto [start, end] = st->chunks[idx];
+        const qint64 expectedLen = end - start + 1;
+
+        QNetworkRequest req(url);
+        if (!userAgent.isEmpty())
+            req.setHeader(QNetworkRequest::UserAgentHeader, userAgent);
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+        req.setTransferTimeout(kChunkTimeoutMs);
+        req.setRawHeader("Range", QByteArray("bytes=") + QByteArray::number(start) + "-" + QByteArray::number(end));
+
+        QNetworkReply *reply = m_net.get(req);
+        st->activeReplies.append(reply);
+        ++st->inFlight;
+
+        connect(reply, &QNetworkReply::downloadProgress, this, [st, idx, expectedLen, emitProgress](qint64 rec, qint64) {
+            if (st->cancelled || st->finished)
+                return;
+            st->received[idx] = qBound(qint64(0), rec, expectedLen);
+            emitProgress();
+        });
+        connect(reply, &QNetworkReply::finished, this,
+                [st, idx, attempt, start, expectedLen, reply, abortAll, finishOnce, emitProgress, progress, done] {
+                    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                    const auto netErr = reply->error();
+                    const QString errStr = reply->errorString();
+                    const QByteArray payload = (netErr == QNetworkReply::NoError && reply->isOpen()) ? reply->readAll() : QByteArray();
+                    reply->deleteLater();
+                    st->activeReplies.removeAll(reply);
+                    st->inFlight = qMax(0, st->inFlight - 1);
+
+                    if (st->finished)
+                        return;
+                    if (st->cancelled) {
+                        finishOnce(false, 0, QStringLiteral("téléchargement interrompu"));
+                        return;
+                    }
+
+                    // Serveur ayant ignoré Range et renvoyé tout le fichier en 200.
+                    if (netErr == QNetworkReply::NoError && status == 200 && payload.size() == st->totalBytes) {
+                        if (!st->file || !st->file->isOpen() || !st->file->seek(0)
+                            || st->file->write(payload) != st->totalBytes) {
+                            finishOnce(false, status, QStringLiteral("erreur d'écriture disque"));
+                            return;
+                        }
+                        st->finished = true;
+                        st->startChunk = nullptr;
+                        abortAll();
+                        st->file->flush();
+                        st->file->close();
+                        const qint64 finalSize = QFileInfo(st->partPath).size();
+                        const bool ok = (finalSize == st->totalBytes && st->totalBytes >= 4096);
+                        if (ok && progress)
+                            progress(100.0);
+                        if (!ok)
+                            QFile::remove(st->partPath);
+                        done(ok, status, ok ? QString() : QStringLiteral("fichier téléchargé incomplet"));
+                        return;
+                    }
+
+                    if (netErr == QNetworkReply::NoError && (status == 206 || status == 200)
+                        && payload.size() == expectedLen) {
+                        st->received[idx] = expectedLen;
+                        emitProgress();
+                        if (!st->file || !st->file->isOpen() || !st->file->seek(start)
+                            || st->file->write(payload) != expectedLen) {
+                            finishOnce(false, status, QStringLiteral("erreur d'écriture disque"));
+                            return;
+                        }
+                        --st->remaining;
+                        if (st->remaining == 0) {
+                            st->file->flush();
+                            st->file->close();
+                            const qint64 finalSize = QFileInfo(st->partPath).size();
+                            const bool ok = (finalSize == st->totalBytes && st->totalBytes >= 4096);
+                            finishOnce(ok, status, ok ? QString() : QStringLiteral("fichier téléchargé incomplet"));
+                            return;
+                        }
+                        if (st->nextIdx < st->chunks.size() && st->startChunk) {
+                            st->startChunk(st->nextIdx++, 0);
+                        }
+                        return;
+                    }
+
+                    if (status == 403 || status == 404 || status == 410) {
+                        finishOnce(false, status, QStringLiteral("HTTP %1").arg(status));
+                        return;
+                    }
+                    if (attempt < 1 && st->startChunk) {
+                        st->received[idx] = 0;
+                        emitProgress();
+                        st->startChunk(idx, attempt + 1);
+                        return;
+                    }
+                    finishOnce(false, status, errStr.isEmpty() ? QStringLiteral("bloc incomplet") : errStr);
+                });
+    };
+
+    const int initialWorkers = qMin(kMaxChunkWorkers, int(st->chunks.size()));
+    for (int i = 0; i < initialWorkers; ++i)
+        st->startChunk(st->nextIdx++, 0);
+
+    return cancelFn;
 }
 
 void InnerTube::ensureVisitorData(const ClientProfile &profile, std::function<void(QString)> cb)
@@ -444,6 +716,11 @@ void InnerTube::ensureVisitorData(const ClientProfile &profile, std::function<vo
         cb(it->first);
         return;
     }
+    if (m_visitorWaiters.contains(profile.name)) {
+        m_visitorWaiters[profile.name].append(std::move(cb));
+        return;
+    }
+    m_visitorWaiters.insert(profile.name, {std::move(cb)});
     const QJsonObject body{
         {QStringLiteral("context"), QJsonObject{
             {QStringLiteral("client"), QJsonObject{
@@ -453,7 +730,7 @@ void InnerTube::ensureVisitorData(const ClientProfile &profile, std::function<vo
         }},
     };
     QNetworkReply *reply = postJson(QStringLiteral("visitor_id"), body, profile.userAgent, 6000);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, clientName = profile.name, cb] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, clientName = profile.name] {
         reply->deleteLater();
         QString vd;
         if (reply->error() == QNetworkReply::NoError) {
@@ -467,7 +744,9 @@ void InnerTube::ensureVisitorData(const ClientProfile &profile, std::function<vo
             if (!vd.isEmpty())
                 m_visitorCache.insert(clientName, qMakePair(vd, QDateTime::currentSecsSinceEpoch()));
         }
-        cb(vd);
+        const auto waiters = m_visitorWaiters.take(clientName);
+        for (const auto &w : waiters)
+            w(vd);
     });
 }
 
@@ -509,7 +788,7 @@ void InnerTube::verifyStream(const AudioStream &stream, std::function<void(bool 
     });
 }
 
-void InnerTube::tryPlayerClient(const QString &ytId, int clientIdx, const QString &lastError, StreamCb cb)
+void InnerTube::tryPlayerClient(const QString &ytId, int clientIdx, const QString &lastError, bool verify, StreamCb cb)
 {
     static const QList<ClientProfile> kClients = {
         {QStringLiteral("IOS_PRODUCER"), QString::fromLatin1(kIosProducerUa),
@@ -524,7 +803,7 @@ void InnerTube::tryPlayerClient(const QString &ytId, int clientIdx, const QStrin
         return;
     }
     const ClientProfile &profile = kClients[clientIdx];
-    ensureVisitorData(profile, [this, ytId, clientIdx, profile, cb](QString visitorData) {
+    ensureVisitorData(profile, [this, ytId, clientIdx, profile, verify, cb](QString visitorData) {
         const QJsonObject body{
             {QStringLiteral("context"), profile.clientContext(visitorData)},
             {QStringLiteral("videoId"), ytId},
@@ -540,26 +819,26 @@ void InnerTube::tryPlayerClient(const QString &ytId, int clientIdx, const QStrin
             extraHeaders.insert("X-Goog-Visitor-Id", visitorData.toUtf8());
 
         QNetworkReply *reply = postJson(QStringLiteral("player"), body, profile.userAgent, 20000, extraHeaders);
-        connect(reply, &QNetworkReply::finished, this, [this, reply, ytId, clientIdx, profile, cb] {
+        connect(reply, &QNetworkReply::finished, this, [this, reply, ytId, clientIdx, profile, verify, cb] {
             reply->deleteLater();
             if (reply->error() != QNetworkReply::NoError) {
-                tryPlayerClient(ytId, clientIdx + 1, reply->errorString(), cb);
+                tryPlayerClient(ytId, clientIdx + 1, reply->errorString(), verify, cb);
                 return;
             }
             const AudioStream parsed = parsePlayerJson(reply->readAll(), profile.userAgent);
             if (parsed.url.isEmpty()) {
-                tryPlayerClient(ytId, clientIdx + 1, parsed.error, cb);
+                tryPlayerClient(ytId, clientIdx + 1, parsed.error, verify, cb);
                 return;
             }
-            if (parsed.isHls) {
+            if (!verify || parsed.isHls) {
                 cb(parsed);
                 return;
             }
-            verifyStream(parsed, [this, ytId, clientIdx, parsed, cb](bool ok) {
+            verifyStream(parsed, [this, ytId, clientIdx, parsed, verify, cb](bool ok) {
                 if (ok)
                     cb(parsed);
                 else
-                    tryPlayerClient(ytId, clientIdx + 1, QStringLiteral("flux audio refusé (403)"), cb);
+                    tryPlayerClient(ytId, clientIdx + 1, QStringLiteral("flux audio refusé (403)"), verify, cb);
             });
         });
     });

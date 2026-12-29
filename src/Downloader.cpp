@@ -13,7 +13,7 @@
 #endif
 
 static constexpr int kMaxAttempts = 3;
-static constexpr int kBackgroundGapMs = 1500;
+static constexpr int kBackgroundGapMs = 100;
 
 Downloader::Downloader(Database *db, YtDlp *yt, const Paths &paths, QObject *parent)
     : QObject(parent), m_db(db), m_yt(yt), m_paths(paths)
@@ -92,9 +92,9 @@ bool Downloader::canStartBackground() const
             return false;
         ++background;
     }
-    // Chaque morceau passe surtout du temps à attendre YouTube (extraction, délai
-    // imposé de quelques secondes) : deux en parallèle doublent le débit.
-    const int max = qBound(1, m_db->setting("parallel_downloads", "2").toInt(), 4);
+    // Téléchargements en parallèle : les morceaux sont récupérés par blocs HTTP
+    // bornés et rapides, 4 simultanés accélèrent nettement les albums et playlists.
+    const int max = qBound(1, m_db->setting("parallel_downloads", "4").toInt(), 6);
     return background < max;
 }
 

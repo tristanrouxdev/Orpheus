@@ -163,8 +163,9 @@ YtDlp::CancelFn YtDlp::download(const QString &ytId, const QString &libraryDir, 
     struct DlState {
         bool cancelled = false;
         bool finished = false;
-        QPointer<QNetworkReply> reply;
+        InnerTube::CancelFn rangeCancel;
         QString partPath;
+        std::function<void(bool, int)> tryResolve;
     };
     auto st = std::make_shared<DlState>();
     st->partPath = libraryDir + QStringLiteral("/") + ytId + QStringLiteral(".m4a.part");
@@ -173,133 +174,124 @@ YtDlp::CancelFn YtDlp::download(const QString &ytId, const QString &libraryDir, 
         if (st->finished || st->cancelled)
             return;
         st->cancelled = true;
-        if (st->reply)
-            st->reply->abort();
+        st->tryResolve = nullptr;
+        if (st->rangeCancel)
+            st->rangeCancel();
         if (!st->partPath.isEmpty())
             QFile::remove(st->partPath);
     };
 
-    m_innerTube->resolveAudio(ytId, [this, st, ytId, libraryDir, coversDir, progress, done](InnerTube::AudioStream stream) {
-        if (st->cancelled) {
-            if (!st->finished) {
-                st->finished = true;
-                done({}, QStringLiteral("téléchargement interrompu"));
-            }
-            return;
-        }
-        if (stream.url.isEmpty()) {
-            st->finished = true;
-            done({}, stream.error.isEmpty() ? QStringLiteral("flux audio introuvable") : stream.error);
-            return;
-        }
-        if (stream.isHls) {
-            // Laisse Player basculer en streaming HLS natif via AVPlayer.
-            st->finished = true;
-            done({}, QStringLiteral("flux HLS uniquement (lecture en streaming)"));
-            return;
-        }
-
-        QDir().mkpath(libraryDir);
-        QDir().mkpath(coversDir);
-
-        const QString ext = stream.ext.isEmpty() ? QStringLiteral("m4a") : stream.ext;
-        const QString finalPath = libraryDir + QStringLiteral("/") + ytId + QStringLiteral(".") + ext;
-        st->partPath = finalPath + QStringLiteral(".part");
-        QFile::remove(st->partPath);
-
-        auto file = std::make_shared<QFile>(st->partPath);
-        if (!file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            st->finished = true;
-            done({}, QStringLiteral("impossible d'écrire le fichier audio"));
-            return;
-        }
-
-        // Télécharge la pochette en parallèle (best-effort).
-        const QString coverPath = coversDir + QStringLiteral("/") + ytId + QStringLiteral(".jpg");
-        if (!QFileInfo::exists(coverPath)) {
-            QNetworkRequest cReq(QUrl(thumbUrl(ytId)));
-            cReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-            cReq.setTransferTimeout(15000);
-            QNetworkReply *cReply = m_dlNet->get(cReq);
-            connect(cReply, &QNetworkReply::finished, this, [cReply, coverPath] {
-                cReply->deleteLater();
-                if (cReply->error() != QNetworkReply::NoError)
-                    return;
-                const QByteArray bytes = cReply->readAll();
-                if (bytes.size() < 512)
-                    return;
-                QImage img;
-                if (img.loadFromData(bytes)) {
-                    if (img.width() > 512 || img.height() > 512)
-                        img = img.scaled(512, 512, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-                    img.save(coverPath, "JPEG", 82);
+    st->tryResolve = [this, st, ytId, libraryDir, coversDir, progress, done](bool verify, int startClientIdx) {
+        m_innerTube->resolveAudio(
+            ytId,
+            [this, st, ytId, libraryDir, coversDir, progress, done, verify, startClientIdx](InnerTube::AudioStream stream) {
+                if (st->cancelled) {
+                    if (!st->finished) {
+                        st->finished = true;
+                        st->tryResolve = nullptr;
+                        done({}, QStringLiteral("téléchargement interrompu"));
+                    }
                     return;
                 }
-                QFile cf(coverPath);
-                if (cf.open(QIODevice::WriteOnly | QIODevice::Truncate))
-                    cf.write(bytes);
-            });
-        }
+                if (stream.url.isEmpty()) {
+                    st->finished = true;
+                    st->tryResolve = nullptr;
+                    done({}, stream.error.isEmpty() ? QStringLiteral("flux audio introuvable") : stream.error);
+                    return;
+                }
+                if (stream.isHls) {
+                    // Laisse Player basculer en streaming HLS natif via AVPlayer.
+                    st->finished = true;
+                    st->tryResolve = nullptr;
+                    done({}, QStringLiteral("flux HLS uniquement (lecture en streaming)"));
+                    return;
+                }
 
-        QNetworkRequest req(QUrl(stream.url));
-        req.setHeader(QNetworkRequest::UserAgentHeader, stream.userAgent);
-        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-        req.setTransferTimeout(180000);
+                QDir().mkpath(libraryDir);
+                QDir().mkpath(coversDir);
 
-        QNetworkReply *reply = m_dlNet->get(req);
-        st->reply = reply;
-
-        connect(reply, &QNetworkReply::readyRead, this, [reply, file] {
-            if (file->isOpen())
-                file->write(reply->readAll());
-        });
-        connect(reply, &QNetworkReply::downloadProgress, this, [st, progress](qint64 received, qint64 total) {
-            if (st->cancelled || st->finished)
-                return;
-            if (total > 0)
-                progress(qBound(0.0, double(received) * 100.0 / double(total), 100.0));
-        });
-        connect(reply, &QNetworkReply::finished, this, [st, reply, file, finalPath, stream, done] {
-            if (file->isOpen()) {
-                file->write(reply->readAll());
-                file->flush();
-                file->close();
-            }
-            const auto err = reply->error();
-            const QString errStr = reply->errorString();
-            reply->deleteLater();
-            st->reply = nullptr;
-            if (st->finished)
-                return;
-            st->finished = true;
-
-            if (st->cancelled) {
+                const QString ext = stream.ext.isEmpty() ? QStringLiteral("m4a") : stream.ext;
+                const QString finalPath = libraryDir + QStringLiteral("/") + ytId + QStringLiteral(".") + ext;
+                st->partPath = finalPath + QStringLiteral(".part");
                 QFile::remove(st->partPath);
-                done({}, QStringLiteral("téléchargement interrompu"));
-                return;
-            }
-            if (err != QNetworkReply::NoError || QFileInfo(st->partPath).size() < 4096) {
-                QFile::remove(st->partPath);
-                done({}, err != QNetworkReply::NoError ? errStr : QStringLiteral("fichier téléchargé incomplet"));
-                return;
-            }
-            QFile::remove(finalPath);
-            if (!QFile::rename(st->partPath, finalPath)) {
-                QFile::remove(st->partPath);
-                done({}, QStringLiteral("impossible de finaliser le fichier audio"));
-                return;
-            }
 
-            DownloadResult r;
-            r.path = finalPath;
-            r.codec = stream.codec.isEmpty() ? QStringLiteral("aac") : stream.codec;
-            r.bitrate = stream.bitrateKbps;
-            r.duration = stream.duration;
-            r.rawTitle = stream.title;
-            r.channel = stream.channel;
-            done(r, {});
-        });
-    });
+                // Télécharge la pochette en parallèle (best-effort).
+                const QString coverPath = coversDir + QStringLiteral("/") + ytId + QStringLiteral(".jpg");
+                if (!QFileInfo::exists(coverPath)) {
+                    QNetworkRequest cReq(QUrl(thumbUrl(ytId)));
+                    cReq.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+                    cReq.setTransferTimeout(15000);
+                    QNetworkReply *cReply = m_dlNet->get(cReq);
+                    connect(cReply, &QNetworkReply::finished, this, [cReply, coverPath] {
+                        cReply->deleteLater();
+                        if (cReply->error() != QNetworkReply::NoError)
+                            return;
+                        const QByteArray bytes = cReply->readAll();
+                        if (bytes.size() < 512)
+                            return;
+                        QImage img;
+                        if (img.loadFromData(bytes)) {
+                            if (img.width() > 512 || img.height() > 512)
+                                img = img.scaled(512, 512, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                            img.save(coverPath, "JPEG", 82);
+                            return;
+                        }
+                        QFile cf(coverPath);
+                        if (cf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                            cf.write(bytes);
+                    });
+                }
+
+                st->rangeCancel = m_innerTube->downloadRangeFile(
+                    QUrl(stream.url), stream.userAgent, stream.contentLength, st->partPath,
+                    [st, progress](double pct) {
+                        if (!st->cancelled && !st->finished)
+                            progress(pct);
+                    },
+                    [st, finalPath, stream, done, verify, startClientIdx](bool ok, int httpStatus, const QString &err) {
+                        st->rangeCancel = nullptr;
+                        if (st->finished)
+                            return;
+                        if (st->cancelled) {
+                            st->finished = true;
+                            st->tryResolve = nullptr;
+                            QFile::remove(st->partPath);
+                            done({}, QStringLiteral("téléchargement interrompu"));
+                            return;
+                        }
+                        if (!ok) {
+                            QFile::remove(st->partPath);
+                            if (!verify && httpStatus == 403 && startClientIdx == 0 && st->tryResolve) {
+                                st->tryResolve(true, 1);
+                                return;
+                            }
+                            st->finished = true;
+                            st->tryResolve = nullptr;
+                            done({}, err.isEmpty() ? QStringLiteral("fichier téléchargé incomplet") : err);
+                            return;
+                        }
+                        st->tryResolve = nullptr;
+                        QFile::remove(finalPath);
+                        if (!QFile::rename(st->partPath, finalPath)) {
+                            QFile::remove(st->partPath);
+                            st->finished = true;
+                            done({}, QStringLiteral("impossible de finaliser le fichier audio"));
+                            return;
+                        }
+                        st->finished = true;
+                        DownloadResult r;
+                        r.path = finalPath;
+                        r.codec = stream.codec.isEmpty() ? QStringLiteral("aac") : stream.codec;
+                        r.bitrate = stream.bitrateKbps;
+                        r.duration = stream.duration;
+                        r.rawTitle = stream.title;
+                        r.channel = stream.channel;
+                        done(r, {});
+                    });
+            },
+            verify, startClientIdx);
+    };
+    st->tryResolve(false, 0);
 
     return cancelFn;
 }

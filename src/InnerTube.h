@@ -5,6 +5,7 @@
 #include <QNetworkAccessManager>
 #include <QObject>
 #include <QString>
+#include <QUrl>
 #include <functional>
 #include <memory>
 
@@ -41,12 +42,19 @@ public:
     using SearchCb = std::function<void(QList<Track>, QList<Matcher::Candidate>, QString error)>;
     using PlaylistCb = std::function<void(QString title, QList<Track>, QString error)>;
     using StreamCb = std::function<void(AudioStream)>;
+    using CancelFn = std::function<void()>;
 
     explicit InnerTube(QObject *parent = nullptr);
 
     void search(const QString &query, int limit, SearchCb cb);
     void playlist(const QString &urlOrId, PlaylistCb cb);
-    void resolveAudio(const QString &ytId, StreamCb cb);
+    void resolveAudio(const QString &ytId, StreamCb cb, bool verify = true, int startClientIdx = 0);
+
+    // Télécharge une URL audio en blocs Range bornés (≤ 1 Mo) en parallèle (jusqu'à 4)
+    // pour contourner le bridage GVS (~30 Ko/s sur GET simple -> >20 Mo/s).
+    CancelFn downloadRangeFile(const QUrl &url, const QString &userAgent, qint64 contentLength,
+                               const QString &partPath, std::function<void(double)> progress,
+                               std::function<void(bool ok, int httpStatus, const QString &error)> done);
 
     // Helpers et parseurs statiques (testés unitairement dans tst_core.cpp).
     static double parseDurationText(const QString &text);
@@ -76,8 +84,9 @@ private:
                            std::shared_ptr<PlaylistPage> acc, PlaylistCb cb);
     void ensureVisitorData(const ClientProfile &profile, std::function<void(QString)> cb);
     void verifyStream(const AudioStream &stream, std::function<void(bool ok)> cb);
-    void tryPlayerClient(const QString &ytId, int clientIdx, const QString &lastError, StreamCb cb);
+    void tryPlayerClient(const QString &ytId, int clientIdx, const QString &lastError, bool verify, StreamCb cb);
 
     QNetworkAccessManager m_net;
     QHash<QString, QPair<QString, qint64>> m_visitorCache;
+    QHash<QString, QList<std::function<void(QString)>>> m_visitorWaiters;
 };
