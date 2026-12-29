@@ -108,7 +108,7 @@ public:
         m_player.stop();
         m_proxy.clear();
         const QString scheme = url.scheme().toLower();
-        if (!userAgent.isEmpty() && (scheme == QLatin1String("https") || scheme == QLatin1String("http"))) {
+        if (scheme == QLatin1String("https") || scheme == QLatin1String("http")) {
             const QUrl proxied = m_proxy.registerStream(url, userAgent);
             if (proxied.isValid())
                 url = proxied;

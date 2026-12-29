@@ -83,6 +83,8 @@ qint64 httpDateSecs(const QByteArray &date);
 QString spotifyTotp(const QList<int> &cipher, qint64 unixTime);
 // Empreintes des requêtes GraphQL citées dans le code du lecteur web (nom → sha256).
 QHash<QString, QString> pathfinderHashes(const QString &js);
+// URLs candidates du chunk paresseux xpui-routes-search depuis le bundle principal.
+QList<QUrl> spotifySearchChunkUrls(const QString &mainJs, const QUrl &mainJsUrl);
 // Réponses GraphQL du lecteur web → morceaux / playlists. total : nombre annoncé (-1 inconnu).
 QList<Track> pathfinderPlaylistTracks(const QJsonObject &playlistV2, int *total, QString *name);
 QList<Track> pathfinderLikedTracks(const QJsonObject &tracksPage, int *total);

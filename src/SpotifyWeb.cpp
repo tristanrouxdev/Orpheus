@@ -39,7 +39,8 @@ const QHash<QString, QString> &builtinHashes()
         {"fetchPlaylist", "21ea11a6ac75a5f3e01fd365d29c18e0a4a8b7dc09f89bbb5d73910190c6acaf"},
         {"libraryV3", "390c78e5b951029bad359785e69b07b536a509c581cbcd0aded5e5067f187455"},
         {"fetchLibraryTracks", "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240"},
-        {"searchDesktop", "75bbf6bfcfdf85b8fc828417bfad92b7cd66bf7f556d85670f4da8292373ebec"},
+        {"searchTracks", "b02683192a98dde7966b5e6655a79eeb62713eab703eda9902c932818dd52751"},
+        {"searchDesktop", "dd4baf2c2759133c5422531bda654eadd8363589991778e0496abb8b9d9a40bc"},
     };
     return h;
 }
@@ -127,6 +128,27 @@ QHash<QString, QString> pathfinderHashes(const QString &js)
     for (auto it = re.globalMatch(js); it.hasNext();) {
         const auto m = it.next();
         out.insert(m.captured(1), m.captured(2));
+    }
+    return out;
+}
+
+QList<QUrl> spotifySearchChunkUrls(const QString &mainJs, const QUrl &mainJsUrl)
+{
+    static const QRegularExpression idRe(QStringLiteral(R"((\d+)\s*:\s*["']xpui-routes-search["'])"));
+    const auto idMatch = idRe.match(mainJs);
+    if (!idMatch.hasMatch())
+        return {};
+    const QString chunkId = idMatch.captured(1);
+    const QRegularExpression hashRe(
+        QStringLiteral(R"((?<!\d)%1\s*:\s*["']([0-9a-f]{6,16})["'])").arg(QRegularExpression::escape(chunkId)));
+    QList<QUrl> out;
+    QStringList seen;
+    for (auto it = hashRe.globalMatch(mainJs); it.hasNext();) {
+        const QString h = it.next().captured(1);
+        if (seen.contains(h))
+            continue;
+        seen.append(h);
+        out.append(mainJsUrl.resolved(QUrl(QStringLiteral("xpui-routes-search.%1.js").arg(h))));
     }
     return out;
 }
@@ -427,22 +449,53 @@ void SpotifyWeb::discoverHashes(std::function<void(QString)> cb)
             cb(fail);
             return;
         }
-        QNetworkRequest jsReq{QUrl(kWebPlayer).resolved(QUrl(m.captured(1)))};
+        const QUrl mainJsUrl = QUrl(kWebPlayer).resolved(QUrl(m.captured(1)));
+        QNetworkRequest jsReq{mainJsUrl};
         jsReq.setHeader(QNetworkRequest::UserAgentHeader, kUa);
         QNetworkReply *js = m_net.get(jsReq);
-        connect(js, &QNetworkReply::finished, this, [this, js, cb, fail] {
+        connect(js, &QNetworkReply::finished, this, [this, js, mainJsUrl, cb, fail] {
             js->deleteLater();
-            const QHash<QString, QString> found = pathfinderHashes(QString::fromUtf8(js->readAll()));
-            QJsonObject keep;
-            for (auto it = builtinHashes().cbegin(); it != builtinHashes().cend(); ++it)
-                if (found.contains(it.key()))
-                    keep.insert(it.key(), found.value(it.key()));
-            if (keep.isEmpty()) {
-                cb(fail);
+            const QString mainSource = QString::fromUtf8(js->readAll());
+            auto found = std::make_shared<QHash<QString, QString>>(pathfinderHashes(mainSource));
+            auto persist = [this, found, cb, fail] {
+                QJsonObject keep = parseJson(m_db->setting("spotify_gql_hashes").toUtf8());
+                int added = 0;
+                for (auto it = builtinHashes().cbegin(); it != builtinHashes().cend(); ++it) {
+                    if (found->contains(it.key())) {
+                        keep.insert(it.key(), found->value(it.key()));
+                        ++added;
+                    }
+                }
+                if (added == 0) {
+                    cb(fail);
+                    return;
+                }
+                m_db->setSetting("spotify_gql_hashes", QString::fromUtf8(QJsonDocument(keep).toJson(QJsonDocument::Compact)));
+                cb({});
+            };
+            QList<QUrl> chunks = spotifySearchChunkUrls(mainSource, mainJsUrl);
+            if (chunks.size() > 3)
+                chunks = chunks.mid(0, 3);
+            if (chunks.isEmpty()) {
+                persist();
                 return;
             }
-            m_db->setSetting("spotify_gql_hashes", QString::fromUtf8(QJsonDocument(keep).toJson(QJsonDocument::Compact)));
-            cb({});
+            auto pending = std::make_shared<int>(int(chunks.size()));
+            for (const QUrl &chunkUrl : std::as_const(chunks)) {
+                QNetworkRequest creq{chunkUrl};
+                creq.setHeader(QNetworkRequest::UserAgentHeader, kUa);
+                QNetworkReply *cr = m_net.get(creq);
+                connect(cr, &QNetworkReply::finished, this, [cr, found, pending, persist] {
+                    cr->deleteLater();
+                    if (cr->error() == QNetworkReply::NoError) {
+                        const QHash<QString, QString> ch = pathfinderHashes(QString::fromUtf8(cr->readAll()));
+                        for (auto it = ch.cbegin(); it != ch.cend(); ++it)
+                            found->insert(it.key(), it.value());
+                    }
+                    if (--(*pending) == 0)
+                        persist();
+                });
+            }
         });
     });
 }
@@ -722,62 +775,63 @@ void SpotifyWeb::searchTracks(const QString &queryText, int limit, std::function
         return;
     }
     const int cappedLimit = qBound(1, limit, 50);
+    const QJsonObject vars{
+        {"searchTerm", qText},
+        {"offset", 0},
+        {"limit", cappedLimit},
+        {"numberOfTopResults", 5},
+        {"includeAudiobooks", false},
+        {"includeArtistHasConcertsField", false},
+        {"includePreReleases", false},
+        {"includeLocalConcertsField", false},
+        {"includeAuthors", false},
+    };
+    const bool preferUser = isConnected();
 
-    auto fallbackPathfinder = [this, qText, cappedLimit, cb] {
-        const QJsonObject vars{
-            {"searchTerm", qText},
-            {"offset", 0},
-            {"limit", cappedLimit},
-            {"numberOfTopResults", 5},
-            {"includeAudiobooks", false},
-            {"includeArtistHasConcertsField", false},
-            {"includePreReleases", false},
-            {"includeLocalConcertsField", false},
-        };
-        query(QStringLiteral("searchDesktop"), vars, isConnected(), [cb](QJsonObject data, QString err) {
-            if (!err.isEmpty()) {
-                cb({}, err);
+    auto runDesktop = [this, vars, preferUser, cb](bool useUser, const QString &prevErr) {
+        query(QStringLiteral("searchDesktop"), vars, useUser, [this, vars, useUser, prevErr, cb](QJsonObject data, QString err) {
+            if (err.isEmpty()) {
+                cb(pathfinderSearchTracks(data), {});
                 return;
             }
-            cb(pathfinderSearchTracks(data), {});
+            if (useUser) {
+                query(QStringLiteral("searchDesktop"), vars, false, [prevErr, cb](QJsonObject anonData, QString anonErr) {
+                    if (anonErr.isEmpty())
+                        cb(pathfinderSearchTracks(anonData), {});
+                    else
+                        cb({}, anonErr.isEmpty() ? prevErr : anonErr);
+                });
+                return;
+            }
+            cb({}, err.isEmpty() ? prevErr : err);
         });
     };
 
-    token(isConnected(), false, [this, qText, cappedLimit, cb, fallbackPathfinder](Token tok, QString err) {
-        if (!err.isEmpty()) {
-            cb({}, err);
-            return;
-        }
-        QUrl url(QStringLiteral("https://api.spotify.com/v1/search"));
-        QUrlQuery q;
-        q.addQueryItem(QStringLiteral("q"), qText);
-        q.addQueryItem(QStringLiteral("type"), QStringLiteral("track"));
-        q.addQueryItem(QStringLiteral("limit"), QString::number(cappedLimit));
-        url.setQuery(q);
-        QNetworkRequest req(url);
-        req.setHeader(QNetworkRequest::UserAgentHeader, kUa);
-        req.setRawHeader("Accept", "application/json");
-        req.setRawHeader("App-Platform", "WebPlayer");
-        req.setRawHeader("Authorization", "Bearer " + tok.access.toLatin1());
-        if (!tok.clientId.isEmpty())
-            req.setRawHeader("Client-Id", tok.clientId.toLatin1());
-        QNetworkReply *r = m_net.get(req);
-        connect(r, &QNetworkReply::finished, this, [this, r, qText, cappedLimit, cb, fallbackPathfinder] {
-            r->deleteLater();
-            const int status = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            const QByteArray body = r->readAll();
-            if (status == 200) {
-                const QList<Track> parsed = parseSpotifyApiSearchTracks(parseJson(body));
-                if (!parsed.isEmpty()) {
-                    cb(parsed, {});
-                    return;
-                }
-            }
-            if (status == 401) {
-                token(isConnected(), true, [this, fallbackPathfinder](Token, QString) { fallbackPathfinder(); });
+    query(QStringLiteral("searchTracks"), vars, preferUser, [this, vars, preferUser, cb, runDesktop](QJsonObject data, QString err) {
+        if (err.isEmpty()) {
+            const QList<Track> parsed = pathfinderSearchTracks(data);
+            if (!parsed.isEmpty()) {
+                cb(parsed, {});
                 return;
             }
-            fallbackPathfinder();
-        });
+            runDesktop(preferUser, {});
+            return;
+        }
+        if (preferUser) {
+            query(QStringLiteral("searchTracks"), vars, false, [err, cb, runDesktop](QJsonObject anonData, QString anonErr) {
+                if (anonErr.isEmpty()) {
+                    const QList<Track> parsed = pathfinderSearchTracks(anonData);
+                    if (!parsed.isEmpty()) {
+                        cb(parsed, {});
+                        return;
+                    }
+                    runDesktop(false, {});
+                    return;
+                }
+                runDesktop(false, anonErr.isEmpty() ? err : anonErr);
+            });
+            return;
+        }
+        runDesktop(false, err);
     });
 }

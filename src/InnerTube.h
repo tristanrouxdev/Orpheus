@@ -24,6 +24,7 @@ public:
         QString ext;
         double bitrateKbps = 0;
         double duration = 0;
+        qint64 contentLength = 0;
         QString title;
         QString channel;
         QString error;
@@ -59,20 +60,24 @@ private:
     struct ClientProfile {
         QString name;
         QString userAgent;
-        QJsonObject clientContext() const;
+        QJsonObject clientContext(const QString &visitorData = {}) const;
         const char *deviceMake = nullptr;
         const char *deviceModel = nullptr;
         const char *osName = nullptr;
         const char *osVersion = nullptr;
         const char *clientVersion = nullptr;
+        const char *clientIdHeader = nullptr;
         int androidSdkVersion = 0;
     };
 
     QNetworkReply *postJson(const QString &endpoint, const QJsonObject &body, const QString &userAgent,
-                            int timeoutMs = 20000);
+                            int timeoutMs = 20000, const QHash<QByteArray, QByteArray> &extraHeaders = {});
     void fetchPlaylistPage(const QString &listId, const QString &continuation, int page,
                            std::shared_ptr<PlaylistPage> acc, PlaylistCb cb);
+    void ensureVisitorData(const ClientProfile &profile, std::function<void(QString)> cb);
+    void verifyStream(const AudioStream &stream, std::function<void(bool ok)> cb);
     void tryPlayerClient(const QString &ytId, int clientIdx, const QString &lastError, StreamCb cb);
 
     QNetworkAccessManager m_net;
+    QHash<QString, QPair<QString, qint64>> m_visitorCache;
 };

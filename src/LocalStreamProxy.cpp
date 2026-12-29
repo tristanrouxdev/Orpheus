@@ -9,7 +9,7 @@
 namespace {
 
 constexpr int kMaxRegisteredStreams = 4;
-constexpr int kRequestTimeoutMs = 30000;
+constexpr int kHeaderTimeoutMs = 15000;
 
 QString makeToken()
 {
@@ -25,10 +25,25 @@ QByteArray statusReason(int code)
     case 400: return "Bad Request";
     case 403: return "Forbidden";
     case 404: return "Not Found";
+    case 405: return "Method Not Allowed";
     case 416: return "Range Not Satisfiable";
     case 502: return "Bad Gateway";
+    case 504: return "Gateway Timeout";
     default: return "OK";
     }
+}
+
+qint64 totalLengthFromContentRange(const QByteArray &cr)
+{
+    const qsizetype slash = cr.lastIndexOf('/');
+    if (slash < 0)
+        return -1;
+    const QByteArray tail = cr.mid(slash + 1).trimmed();
+    if (tail.isEmpty() || tail == "*")
+        return -1;
+    bool ok = false;
+    const qint64 total = tail.toLongLong(&ok);
+    return (ok && total >= 0) ? total : -1;
 }
 
 void writeSimpleError(QTcpSocket *socket, int code, const char *msg)
@@ -156,26 +171,68 @@ void LocalStreamProxy::handleRequest(QTcpSocket *socket, const QByteArray &rawHe
 
     QNetworkRequest req(it->url);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    req.setTransferTimeout(kRequestTimeoutMs);
     if (!it->userAgent.isEmpty())
         req.setHeader(QNetworkRequest::UserAgentHeader, it->userAgent);
-    if (!rangeHeader.isEmpty())
+    // googlevideo.com répond 403 à HEAD : on le traduit en GET Range: bytes=0-0.
+    const bool isHead = (method == "HEAD");
+    if (isHead)
+        req.setRawHeader("Range", "bytes=0-0");
+    else if (!rangeHeader.isEmpty())
         req.setRawHeader("Range", rangeHeader);
 
-    QNetworkReply *reply = (method == "HEAD") ? m_net.head(req) : m_net.get(req);
+    QNetworkReply *reply = m_net.get(req);
     m_replies.append(reply);
 
     auto headersSent = std::make_shared<bool>(false);
     QPointer<QTcpSocket> sockGuard(socket);
     QPointer<QNetworkReply> replyGuard(reply);
+    auto *headerTimer = new QTimer(reply);
+    headerTimer->setSingleShot(true);
+    connect(headerTimer, &QTimer::timeout, reply, [headersSent, sockGuard, replyGuard] {
+        if (*headersSent)
+            return;
+        if (sockGuard)
+            writeSimpleError(sockGuard, 504, "Upstream timeout");
+        if (replyGuard)
+            replyGuard->abort();
+    });
+    headerTimer->start(kHeaderTimeoutMs);
 
-    auto sendHeaders = [headersSent, sockGuard, replyGuard] {
+    auto sendHeaders = [headersSent, sockGuard, replyGuard, headerTimer, isHead] {
         if (*headersSent || !sockGuard || !replyGuard)
             return;
         const int code = replyGuard->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        if (code == 0)
+        // Ne jamais relayer les réponses 3xx intermédiaires avant la fin de la redirection.
+        if (code < 100 || (code >= 300 && code < 400))
             return;
         *headersSent = true;
+        headerTimer->stop();
+        if (isHead) {
+            QByteArray out;
+            if (code == 200 || code == 206) {
+                qint64 totalLen = totalLengthFromContentRange(replyGuard->rawHeader("Content-Range"));
+                if (totalLen < 0 && code == 200) {
+                    bool ok = false;
+                    const qint64 parsed = replyGuard->rawHeader("Content-Length").trimmed().toLongLong(&ok);
+                    if (ok && parsed >= 0)
+                        totalLen = parsed;
+                }
+                out = "HTTP/1.1 200 OK\r\n";
+                const QByteArray ct = replyGuard->rawHeader("Content-Type");
+                if (!ct.isEmpty())
+                    out += "Content-Type: " + ct + "\r\n";
+                if (totalLen >= 0)
+                    out += "Content-Length: " + QByteArray::number(totalLen) + "\r\n";
+                out += "Accept-Ranges: bytes\r\nConnection: close\r\n\r\n";
+            } else {
+                out = "HTTP/1.1 " + QByteArray::number(code) + " " + statusReason(code)
+                      + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            }
+            sockGuard->write(out);
+            replyGuard->abort();
+            sockGuard->disconnectFromHost();
+            return;
+        }
         QByteArray out = "HTTP/1.1 " + QByteArray::number(code) + " " + statusReason(code) + "\r\n";
         const QByteArray ct = replyGuard->rawHeader("Content-Type");
         if (!ct.isEmpty())
@@ -195,7 +252,7 @@ void LocalStreamProxy::handleRequest(QTcpSocket *socket, const QByteArray &rawHe
             replyGuard->abort();
     });
     connect(reply, &QNetworkReply::metaDataChanged, socket, sendHeaders);
-    if (method == "GET") {
+    if (!isHead) {
         connect(reply, &QNetworkReply::readyRead, socket, [sockGuard, replyGuard, sendHeaders] {
             if (!sockGuard || !replyGuard)
                 return;
@@ -205,11 +262,12 @@ void LocalStreamProxy::handleRequest(QTcpSocket *socket, const QByteArray &rawHe
                 sockGuard->write(chunk);
         });
     }
-    connect(reply, &QNetworkReply::finished, this, [this, sockGuard, replyGuard, method, sendHeaders] {
+    connect(reply, &QNetworkReply::finished, this, [this, sockGuard, replyGuard, isHead, headersSent, headerTimer, sendHeaders] {
+        headerTimer->stop();
         if (replyGuard) {
             m_replies.removeAll(replyGuard);
             if (sockGuard) {
-                if (method == "GET") {
+                if (!isHead) {
                     const QByteArray rem = replyGuard->readAll();
                     sendHeaders();
                     if (!rem.isEmpty())
@@ -217,7 +275,7 @@ void LocalStreamProxy::handleRequest(QTcpSocket *socket, const QByteArray &rawHe
                 } else {
                     sendHeaders();
                 }
-                if (replyGuard->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 0)
+                if (!*headersSent)
                     writeSimpleError(sockGuard, 502, "Upstream error");
                 else
                     sockGuard->disconnectFromHost();

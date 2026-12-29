@@ -60,6 +60,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -748,9 +749,13 @@ public class OrpheusAndroid {
         }
     }
 
-    public static void shutdownFromTaskRemoved(final Context ctx) {
+    private static final AtomicBoolean shuttingDown = new AtomicBoolean(false);
+
+    public static void shutdownCompletely(final Context ctx) {
+        if (!shuttingDown.compareAndSet(false, true))
+            return;
         final Context app = appContext(ctx);
-        main.post(() -> {
+        Runnable cleanup = () -> {
             try {
                 if (OrpheusService.instance != null)
                     OrpheusService.instance.finish();
@@ -767,11 +772,23 @@ public class OrpheusAndroid {
             } catch (Throwable ignore) {
             }
             command("quit");
-            main.postDelayed(() -> {
-                android.os.Process.killProcess(android.os.Process.myPid());
-                System.exit(0);
-            }, 250);
-        });
+        };
+        if (Looper.myLooper() == Looper.getMainLooper())
+            cleanup.run();
+        else
+            main.post(cleanup);
+        new Thread(() -> {
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException ignore) {
+            }
+            android.os.Process.killProcess(android.os.Process.myPid());
+            Runtime.getRuntime().halt(0);
+        }, "orpheus-shutdown").start();
+    }
+
+    public static void shutdownFromTaskRemoved(final Context ctx) {
+        shutdownCompletely(ctx);
     }
 
     public static void moveTaskToBack(Context ctx) {

@@ -577,10 +577,8 @@ void Backend::search(const QString &text, const QString &source)
     if (source == "spotify") {
         if (m_spotify->isConnected())
             m_spotify->search(q, finish);
-        else if (m_spotifyWeb->isConnected())
-            m_spotifyWeb->searchTracks(q, 20, finish);
         else
-            finish({}, QStringLiteral("Connectez votre compte Spotify dans les Paramètres pour rechercher sur Spotify."));
+            m_spotifyWeb->searchTracks(q, 20, finish);
     } else {
         m_yt->search(q, 20, finish);
     }

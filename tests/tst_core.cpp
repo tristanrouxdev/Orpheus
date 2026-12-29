@@ -1671,6 +1671,130 @@ private slots:
             "GET /s/doesnotexist HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
         QVERIFY2(badResp.startsWith("HTTP/1.1 404"), badResp.constData());
     }
+
+    void localStreamProxyHandlesHeadAndRedirects()
+    {
+        const QByteArray payload("0123456789");
+        QTcpServer upstream;
+        QVERIFY(upstream.listen(QHostAddress::LocalHost, 0));
+        const quint16 upPort = upstream.serverPort();
+        connect(&upstream, &QTcpServer::newConnection, &upstream, [&upstream, &payload, upPort] {
+            while (QTcpSocket *s = upstream.nextPendingConnection()) {
+                connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+                auto buf = std::make_shared<QByteArray>();
+                connect(s, &QTcpSocket::readyRead, s, [s, buf, &payload, upPort] {
+                    buf->append(s->readAll());
+                    const qsizetype hdrEnd = buf->indexOf("\r\n\r\n");
+                    if (hdrEnd < 0)
+                        return;
+                    const QList<QByteArray> lines = buf->left(hdrEnd).split('\n');
+                    const QList<QByteArray> reqLine = lines.first().trimmed().split(' ');
+                    const QByteArray method = reqLine.value(0).toUpper();
+                    const QByteArray path = reqLine.value(1);
+                    QByteArray range;
+                    for (int i = 1; i < lines.size(); ++i) {
+                        const QByteArray l = lines[i].trimmed();
+                        if (l.toLower().startsWith("range:"))
+                            range = l.mid(6).trimmed();
+                    }
+                    // Comme googlevideo.com : HEAD est refusé en 403.
+                    if (method == "HEAD") {
+                        s->write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    } else if (path == "/redir") {
+                        const QByteArray loc = "http://127.0.0.1:" + QByteArray::number(upPort) + "/audio";
+                        s->write("HTTP/1.1 302 Found\r\nLocation: " + loc + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    } else if (path == "/audio" && range == "bytes=0-0") {
+                        s->write("HTTP/1.1 206 Partial Content\r\nContent-Type: audio/mp4\r\n"
+                                 "Content-Range: bytes 0-0/10\r\nContent-Length: 1\r\nConnection: close\r\n\r\n0");
+                    } else if (path == "/audio") {
+                        s->write("HTTP/1.1 200 OK\r\nContent-Type: audio/mp4\r\nContent-Length: 10\r\n"
+                                 "Connection: close\r\n\r\n" + payload);
+                    } else {
+                        s->write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    }
+                    s->disconnectFromHost();
+                });
+            }
+        });
+
+        LocalStreamProxy proxy;
+        const QUrl redirUrl(QStringLiteral("http://127.0.0.1:%1/redir").arg(upPort));
+        const QUrl proxied = proxy.registerStream(redirUrl, QStringLiteral("OrpheusTestUA/2.0"));
+        QVERIFY(proxied.isValid());
+
+        auto doRequest = [](quint16 port, const QByteArray &raw) {
+            QTcpSocket client;
+            QByteArray resp;
+            QEventLoop loop;
+            QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+            QObject::connect(&client, &QTcpSocket::connected, &client, [&] { client.write(raw); });
+            QObject::connect(&client, &QTcpSocket::readyRead, &client, [&] { resp += client.readAll(); });
+            QObject::connect(&client, &QTcpSocket::disconnected, &loop, &QEventLoop::quit);
+            QObject::connect(&client, &QTcpSocket::errorOccurred, &loop, &QEventLoop::quit);
+            client.connectToHost(QHostAddress::LocalHost, port);
+            loop.exec();
+            resp += client.readAll();
+            return resp;
+        };
+
+        const QByteArray headResp = doRequest(
+            quint16(proxied.port()),
+            "HEAD " + proxied.path().toUtf8() + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        QVERIFY2(headResp.startsWith("HTTP/1.1 200 OK\r\n"), headResp.constData());
+        QVERIFY2(headResp.contains("Content-Length: 10\r\n"), headResp.constData());
+        QVERIFY2(!headResp.contains("302"), headResp.constData());
+
+        const QByteArray getResp = doRequest(
+            quint16(proxied.port()),
+            "GET " + proxied.path().toUtf8() + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        QVERIFY2(getResp.startsWith("HTTP/1.1 200 OK\r\n"), getResp.constData());
+        QVERIFY2(!getResp.contains("302 OK"), getResp.constData());
+        QVERIFY2(getResp.endsWith(payload), getResp.constData());
+    }
+
+    void spotifySearchChunkDiscoveryAndParsing()
+    {
+        const QString fakeMainJs = QStringLiteral(
+            "var a={2706:\"xpui-routes-recent-searches\",4406:\"xpui-routes-search\"};"
+            "var b={4406:\"57c7d794\",14406:\"deadbeef\",2706:\"ecf04ab9\"};"
+            "var c={4406:\"3b73b3ec\",4406:\"57c7d794\"};");
+        const QUrl mainUrl(QStringLiteral("https://open.spotifycdn.com/cdn/build/web-player/web-player.0605686e.js"));
+        const QList<QUrl> urls = spotifySearchChunkUrls(fakeMainJs, mainUrl);
+        QCOMPARE(urls.size(), 2);
+        QCOMPARE(urls[0], QUrl(QStringLiteral("https://open.spotifycdn.com/cdn/build/web-player/xpui-routes-search.57c7d794.js")));
+        QCOMPARE(urls[1], QUrl(QStringLiteral("https://open.spotifycdn.com/cdn/build/web-player/xpui-routes-search.3b73b3ec.js")));
+
+        const QJsonObject liveShape = json(
+            "{'searchV2':{'tracksV2':{'items':["
+            "{'item':{'data':{'__typename':'Track','uri':'spotify:track:2ewjMyCbNv2X1dB2qIDCwD',"
+            "'name':'Macarena','duration':{'totalMilliseconds':206840},"
+            "'artists':{'items':[{'profile':{'name':'Damso'}}]},"
+            "'albumOfTrack':{'name':'Ipséité','coverArt':{'sources':[{'url':'https://i.scdn.co/mac','width':300}]}}}}}"
+            "]}}}");
+        const QList<Track> parsed = pathfinderSearchTracks(liveShape);
+        QCOMPARE(parsed.size(), 1);
+        QCOMPARE(parsed[0].spotifyId, QStringLiteral("2ewjMyCbNv2X1dB2qIDCwD"));
+        QCOMPARE(parsed[0].title, QStringLiteral("Macarena"));
+        QCOMPARE(parsed[0].artist, QStringLiteral("Damso"));
+        QVERIFY(qAbs(parsed[0].duration - 206.84) < 0.01);
+    }
+
+    void innerTubeContentLengthParsing()
+    {
+        const QByteArray playerPayload =
+            "{\"playabilityStatus\":{\"status\":\"OK\"},"
+            "\"videoDetails\":{\"title\":\"Damso - Macarena\",\"author\":\"Damso\",\"lengthSeconds\":\"207\"},"
+            "\"streamingData\":{\"adaptiveFormats\":["
+            "{\"itag\":139,\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.5\\\"\",\"bitrate\":50156,\"contentLength\":\"1316741\",\"url\":\"https://rr1.googlevideo.com/a139\"},"
+            "{\"itag\":140,\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\",\"bitrate\":130885,\"contentLength\":\"3492632\",\"url\":\"https://rr1.googlevideo.com/a140\"}"
+            "]}}";
+        const InnerTube::AudioStream s = InnerTube::parsePlayerJson(playerPayload, QStringLiteral("TestUA/1.0"));
+        QCOMPARE(s.url, QStringLiteral("https://rr1.googlevideo.com/a140"));
+        QCOMPARE(s.codec, QStringLiteral("aac"));
+        QCOMPARE(s.ext, QStringLiteral("m4a"));
+        QCOMPARE(s.contentLength, qint64(3492632));
+        QVERIFY(s.error.isEmpty());
+    }
 };
 
 QTEST_GUILESS_MAIN(CoreTest)

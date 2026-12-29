@@ -1,5 +1,6 @@
 #include "InnerTube.h"
 
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -15,11 +16,12 @@ namespace {
 constexpr char kBaseUrl[] = "https://www.youtube.com/youtubei/v1/";
 constexpr char kWebUa[] =
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1";
-constexpr char kAndroidVrUa[] =
-    "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
-constexpr char kIosYtUa[] =
-    "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X)";
+constexpr char kIosProducerUa[] =
+    "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+constexpr char kVisionOsUa[] =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 constexpr int kMaxPlaylistPages = 15;
+constexpr qint64 kVisitorTtlSecs = 30 * 60;
 
 QString textOf(const QJsonValue &v)
 {
@@ -101,7 +103,7 @@ QString codecFromMime(const QString &mime)
 
 InnerTube::InnerTube(QObject *parent) : QObject(parent) {}
 
-QJsonObject InnerTube::ClientProfile::clientContext() const
+QJsonObject InnerTube::ClientProfile::clientContext(const QString &visitorData) const
 {
     QJsonObject c{
         {QStringLiteral("clientName"), name},
@@ -115,16 +117,21 @@ QJsonObject InnerTube::ClientProfile::clientContext() const
     };
     if (androidSdkVersion > 0)
         c.insert(QStringLiteral("androidSdkVersion"), androidSdkVersion);
+    if (!visitorData.isEmpty())
+        c.insert(QStringLiteral("visitorData"), visitorData);
     return QJsonObject{{QStringLiteral("client"), c}};
 }
 
 QNetworkReply *InnerTube::postJson(const QString &endpoint, const QJsonObject &body,
-                                   const QString &userAgent, int timeoutMs)
+                                   const QString &userAgent, int timeoutMs,
+                                   const QHash<QByteArray, QByteArray> &extraHeaders)
 {
     QNetworkRequest req(QUrl(QString::fromLatin1(kBaseUrl) + endpoint + QStringLiteral("?prettyPrint=false")));
     req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     req.setHeader(QNetworkRequest::UserAgentHeader, userAgent);
     req.setRawHeader("Accept-Language", "fr-FR,fr;q=0.9,en;q=0.8");
+    for (auto it = extraHeaders.constBegin(); it != extraHeaders.constEnd(); ++it)
+        req.setRawHeader(it.key(), it.value());
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setTransferTimeout(timeoutMs);
     return m_net.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
@@ -298,6 +305,7 @@ InnerTube::AudioStream InnerTube::parsePlayerJson(const QByteArray &data, const 
             out.codec = codecFromMime(mime);
             out.ext = QStringLiteral("m4a");
             out.bitrateKbps = br > 0 ? br / 1000.0 : 128.0;
+            out.contentLength = f.value(QLatin1String("contentLength")).toString().toLongLong();
             out.isHls = false;
             if (out.duration <= 0) {
                 const double ms = f.value(QLatin1String("approxDurationMs")).toString().toDouble();
@@ -323,6 +331,7 @@ InnerTube::AudioStream InnerTube::parsePlayerJson(const QByteArray &data, const 
             out.codec = QStringLiteral("aac");
             out.ext = QStringLiteral("mp4");
             out.bitrateKbps = br > 0 ? br / 1000.0 : 128.0;
+            out.contentLength = fv.toObject().value(QLatin1String("contentLength")).toString().toLongLong();
             out.isHls = false;
         }
     }
@@ -427,13 +436,86 @@ void InnerTube::resolveAudio(const QString &ytId, StreamCb cb)
     tryPlayerClient(ytId, 0, {}, std::move(cb));
 }
 
+void InnerTube::ensureVisitorData(const ClientProfile &profile, std::function<void(QString)> cb)
+{
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    const auto it = m_visitorCache.constFind(profile.name);
+    if (it != m_visitorCache.cend() && !it->first.isEmpty() && now - it->second < kVisitorTtlSecs) {
+        cb(it->first);
+        return;
+    }
+    const QJsonObject body{
+        {QStringLiteral("context"), QJsonObject{
+            {QStringLiteral("client"), QJsonObject{
+                {QStringLiteral("clientName"), profile.name},
+                {QStringLiteral("clientVersion"), QString::fromLatin1(profile.clientVersion)},
+            }},
+        }},
+    };
+    QNetworkReply *reply = postJson(QStringLiteral("visitor_id"), body, profile.userAgent, 6000);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, clientName = profile.name, cb] {
+        reply->deleteLater();
+        QString vd;
+        if (reply->error() == QNetworkReply::NoError) {
+            const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+            vd = doc.object()
+                     .value(QLatin1String("responseContext"))
+                     .toObject()
+                     .value(QLatin1String("visitorData"))
+                     .toString()
+                     .trimmed();
+            if (!vd.isEmpty())
+                m_visitorCache.insert(clientName, qMakePair(vd, QDateTime::currentSecsSinceEpoch()));
+        }
+        cb(vd);
+    });
+}
+
+void InnerTube::verifyStream(const AudioStream &stream, std::function<void(bool ok)> cb)
+{
+    QNetworkRequest req(QUrl(stream.url));
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setTransferTimeout(6000);
+    if (!stream.userAgent.isEmpty())
+        req.setHeader(QNetworkRequest::UserAgentHeader, stream.userAgent);
+    // Vérifie la fin du flux si la taille est connue : détecte le blocage GVS 403 après 1 Mo.
+    const QByteArray range = stream.contentLength > 4096
+                                 ? QByteArray("bytes=") + QByteArray::number(stream.contentLength - 1024) + "-"
+                                       + QByteArray::number(stream.contentLength - 1)
+                                 : QByteArray("bytes=0-1023");
+    req.setRawHeader("Range", range);
+
+    QNetworkReply *reply = m_net.get(req);
+    auto done = std::make_shared<bool>(false);
+    auto finish = [reply, done, cb](bool ok) {
+        if (*done)
+            return;
+        *done = true;
+        reply->abort();
+        reply->deleteLater();
+        cb(ok);
+    };
+    auto checkCode = [reply, finish] {
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (code == 0 || (code >= 300 && code < 400))
+            return;
+        finish(code == 200 || code == 206);
+    };
+    connect(reply, &QNetworkReply::metaDataChanged, this, checkCode);
+    connect(reply, &QNetworkReply::readyRead, this, checkCode);
+    connect(reply, &QNetworkReply::finished, this, [reply, finish] {
+        const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        finish(code == 200 || code == 206);
+    });
+}
+
 void InnerTube::tryPlayerClient(const QString &ytId, int clientIdx, const QString &lastError, StreamCb cb)
 {
     static const QList<ClientProfile> kClients = {
-        {QStringLiteral("ANDROID_VR"), QString::fromLatin1(kAndroidVrUa),
-         "Oculus", "Quest 3", "Android", "12L", "1.65.10", 32},
-        {QStringLiteral("IOS"), QString::fromLatin1(kIosYtUa),
-         "Apple", "iPhone16,2", "iPhone", "18.3.2.22D82", "20.10.4", 0},
+        {QStringLiteral("IOS_PRODUCER"), QString::fromLatin1(kIosProducerUa),
+         "Apple", "iPhone16,2", "iPhone", "18.3.2.22D82", "0.147.945", "92", 0},
+        {QStringLiteral("VISIONOS"), QString::fromLatin1(kVisionOsUa),
+         "Apple", "RealityDevice17,1", "visionOS", "26.5.23O471", "1.02", "101", 0},
     };
     if (clientIdx >= kClients.size()) {
         AudioStream err;
@@ -442,24 +524,43 @@ void InnerTube::tryPlayerClient(const QString &ytId, int clientIdx, const QStrin
         return;
     }
     const ClientProfile &profile = kClients[clientIdx];
-    const QJsonObject body{
-        {QStringLiteral("context"), profile.clientContext()},
-        {QStringLiteral("videoId"), ytId},
-        {QStringLiteral("contentCheckOk"), true},
-        {QStringLiteral("racyCheckOk"), true},
-    };
-    QNetworkReply *reply = postJson(QStringLiteral("player"), body, profile.userAgent);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, ytId, clientIdx, profile, cb] {
-        reply->deleteLater();
-        if (reply->error() != QNetworkReply::NoError) {
-            tryPlayerClient(ytId, clientIdx + 1, reply->errorString(), cb);
-            return;
-        }
-        const AudioStream parsed = parsePlayerJson(reply->readAll(), profile.userAgent);
-        if (!parsed.url.isEmpty()) {
-            cb(parsed);
-            return;
-        }
-        tryPlayerClient(ytId, clientIdx + 1, parsed.error, cb);
+    ensureVisitorData(profile, [this, ytId, clientIdx, profile, cb](QString visitorData) {
+        const QJsonObject body{
+            {QStringLiteral("context"), profile.clientContext(visitorData)},
+            {QStringLiteral("videoId"), ytId},
+            {QStringLiteral("contentCheckOk"), true},
+            {QStringLiteral("racyCheckOk"), true},
+        };
+        QHash<QByteArray, QByteArray> extraHeaders;
+        if (profile.clientIdHeader)
+            extraHeaders.insert("X-YouTube-Client-Name", profile.clientIdHeader);
+        if (profile.clientVersion)
+            extraHeaders.insert("X-YouTube-Client-Version", profile.clientVersion);
+        if (!visitorData.isEmpty())
+            extraHeaders.insert("X-Goog-Visitor-Id", visitorData.toUtf8());
+
+        QNetworkReply *reply = postJson(QStringLiteral("player"), body, profile.userAgent, 20000, extraHeaders);
+        connect(reply, &QNetworkReply::finished, this, [this, reply, ytId, clientIdx, profile, cb] {
+            reply->deleteLater();
+            if (reply->error() != QNetworkReply::NoError) {
+                tryPlayerClient(ytId, clientIdx + 1, reply->errorString(), cb);
+                return;
+            }
+            const AudioStream parsed = parsePlayerJson(reply->readAll(), profile.userAgent);
+            if (parsed.url.isEmpty()) {
+                tryPlayerClient(ytId, clientIdx + 1, parsed.error, cb);
+                return;
+            }
+            if (parsed.isHls) {
+                cb(parsed);
+                return;
+            }
+            verifyStream(parsed, [this, ytId, clientIdx, parsed, cb](bool ok) {
+                if (ok)
+                    cb(parsed);
+                else
+                    tryPlayerClient(ytId, clientIdx + 1, QStringLiteral("flux audio refusé (403)"), cb);
+            });
+        });
     });
 }
