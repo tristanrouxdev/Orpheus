@@ -31,11 +31,11 @@ QVariant TrackModel::data(const QModelIndex &index, int role) const
     case ArtistRole: return t.artist;
     case AlbumRole: return t.album;
     case DurationTextRole: return t.duration > 0 ? formatTime(t.duration) : QString();
-    case CoverRole: return cover(t);
+    case CoverRole: return m_covers.value(index.row());
     case StateRole: return t.id > 0 ? t.state : QString();
     case QualityRole: return t.quality();
     case ErrorRole: return t.error;
-    case InPlaylistRole: return mark(t);
+    case InPlaylistRole: return mark(index.row());
     case ExtraRole: return m_extra.value(index.row());
     case StylesRole: return t.styles;
     }
@@ -56,6 +56,14 @@ void TrackModel::setTracks(const QList<Track> &tracks, const QStringList &extra)
     beginResetModel();
     m_tracks = tracks;
     m_extra = extra;
+    m_covers.clear();
+    m_keys.clear();
+    m_covers.reserve(tracks.size());
+    m_keys.reserve(tracks.size());
+    for (const Track &t : std::as_const(m_tracks)) {
+        m_covers.append(cover(t));
+        m_keys.append(Matcher::matchKey(t.artist, t.title));
+    }
     endResetModel();
     emit countChanged();
 }
@@ -67,18 +75,23 @@ void TrackModel::updateTrack(const Track &t)
         const bool same = (t.id > 0 && m_tracks[i].id == t.id) || (!t.ytId.isEmpty() && m_tracks[i].ytId == t.ytId);
         if (same) {
             m_tracks[i] = t;
+            if (i < m_covers.size())
+                m_covers[i] = cover(t);
+            if (i < m_keys.size())
+                m_keys[i] = Matcher::matchKey(t.artist, t.title);
             emit dataChanged(index(i), index(i));
         }
     }
 }
 
-QString TrackModel::mark(const Track &t) const
+QString TrackModel::mark(int row) const
 {
-    if (m_markIds.isEmpty())
+    if (m_markIds.isEmpty() || row < 0 || row >= m_tracks.size())
         return {};
+    const Track &t = m_tracks[row];
     if (t.id > 0 && m_markIds.contains(t.id))
         return QStringLiteral("same");
-    const QString key = Matcher::matchKey(t.artist, t.title);
+    const QString key = m_keys.value(row);
     return !key.isEmpty() && m_markKeys.contains(key) ? QStringLiteral("similar") : QString();
 }
 

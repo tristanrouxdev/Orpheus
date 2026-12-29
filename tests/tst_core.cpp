@@ -25,6 +25,7 @@
 #include "Spotify.h"
 #include "SpotifyWeb.h"
 #include "Track.h"
+#include "TrackModel.h"
 #include "YtDlp.h"
 
 #include <QJsonDocument>
@@ -1480,6 +1481,41 @@ private slots:
         QVERIFY(!QFileInfo::exists(partPath));
         QVERIFY(!QFileInfo::exists(orphanAudio));
         QVERIFY(!QFileInfo::exists(orphanCover));
+    }
+
+    void trackModelCachedCoversAndMarks()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Paths paths;
+        paths.data = dir.path();
+        paths.covers = dir.path() + "/covers";
+        QVERIFY(QDir().mkpath(paths.covers));
+
+        TrackModel model(&paths);
+        Track t1 = input("aaaaaaaaaaa", "Daft Punk", "One More Time");
+        t1.id = 1;
+        Track t2 = input("bbbbbbbbbbb", "Daft Punk", "One More Time (Official Video)");
+        t2.id = 2;
+        model.setTracks({t1, t2});
+
+        // Sans pochette locale, CoverRole pointe vers la miniature distante YouTube.
+        QVERIFY(model.data(model.index(0), TrackModel::CoverRole).toString().startsWith(QLatin1String("https://")));
+        QCOMPARE(model.data(model.index(0), TrackModel::InPlaylistRole).toString(), QString());
+
+        // Marques "same" et "similar" via les clés précalculées.
+        model.setMarks({1}, {matchKey("Daft Punk", "One More Time")});
+        QCOMPARE(model.data(model.index(0), TrackModel::InPlaylistRole).toString(), QStringLiteral("same"));
+        QCOMPARE(model.data(model.index(1), TrackModel::InPlaylistRole).toString(), QStringLiteral("similar"));
+
+        // Pochette locale créée + updateTrack() rafraîchit le cache de pochette.
+        const QString localCover = paths.coverFile("aaaaaaaaaaa");
+        QFile f(localCover);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("jpg");
+        f.close();
+        model.updateTrack(t1);
+        QVERIFY(model.data(model.index(0), TrackModel::CoverRole).toString().startsWith(QLatin1String("file://")));
     }
 };
 

@@ -48,9 +48,11 @@ signals:
 private:
     QString cover(const Track &t) const;
     const Paths *m_paths;
-    QString mark(const Track &t) const;
+    QString mark(int row) const;
     QList<Track> m_tracks;
     QStringList m_extra;
+    QStringList m_covers;  // URLs de pochettes précalculées (évite les accès disque au défilement)
+    QStringList m_keys;    // clés artiste|titre précalculées
     QSet<qint64> m_markIds;
     QSet<QString> m_markKeys;
 };
